@@ -91,6 +91,29 @@ async function readJson(resp) {
 
 const brief = (r) => JSON.stringify({ code: r?.code, msg: r?.msg, status: r?.status, error: r?.error });
 
+// The user directory can echo account data. Emit numeric response fields and fixed labels only.
+function userCheckDetails(r, family, directory) {
+  const numeric = (v) => (typeof v === "string" || typeof v === "number") && /^\d{1,8}$/.test(v) ? v : undefined;
+  const messages = [r.msg, r.message, r.error, r.error_description, r.errorMessage, r.detail,
+    r.data?.msg, r.data?.message, r.data?.error, r.data?.errorMessage]
+    .filter((v) => typeof v === "string" && v.trim());
+  const labels = [
+    ["rate_limited", /rate limit|too many requests|too many attempts/i],
+    ["verification_required", /verification required|captcha|verify your identity/i],
+    ["access_denied", /invalid access key|access denied|forbidden|unauthorized/i],
+    ["account_locked", /account (?:is )?(?:locked|disabled)/i],
+    ["user_not_found", /(?:user|account) (?:was )?not found|(?:user|account) does not exist/i],
+    ["service_unavailable", /service unavailable|system busy|internal server error/i],
+  ];
+  const category = labels.find(([, pattern]) => messages.some((message) => pattern.test(message)))?.[0];
+  return JSON.stringify({
+    family, directory, httpStatus: r.httpStatus, code: numeric(r.code),
+    success: typeof r.success === "boolean" ? r.success : undefined,
+    status: numeric(r.status), userStatus: numeric(r.data?.status), userCode: numeric(r.data?.code),
+    messageCategory: category ?? (messages.length ? "unrecognized" : "not_provided"),
+  });
+}
+
 // Why no family knew the account. `rejected`: the families whose gateway refused the keys.
 function noAccount(rejected) {
   if (rejected.length === FAMILIES.length) return "Zeekr does not accept the app keys (HMAC_ACCESS_KEY, HMAC_SECRET_KEY)";
@@ -124,7 +147,7 @@ export class ZeekrClient {
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
-    return readJson(resp);
+    return { ...await readJson(resp), httpStatus: resp.status };
   }
 
   async app(method, path, { query = "", body, vin } = {}) {
@@ -166,7 +189,13 @@ export class ZeekrClient {
 
     // Each family in turn: its region list (a gateway refusing the keys answers 0001 "Invalid access
     // key"), then its user directory. The first family that knows the email is the account's.
-    const checkUser = (userCenter) => this.gateway("POST", `${userCenter}auth/checkUserV2`, { email: this.s.email, checkType: "1" });
+    const checkUser = async (userCenter, directory) => {
+      const check = await this.gateway("POST", `${userCenter}auth/checkUserV2`, { email: this.s.email, checkType: "1" });
+      if (!check.success || check.httpStatus >= 400) {
+        throw new ZeekrError(`user check failed ${userCheckDetails(check, this.family.name, directory)}`);
+      }
+      return check;
+    };
     const rejected = [];
     let urls;
     let who = null;
@@ -178,8 +207,7 @@ export class ZeekrClient {
         continue;
       }
       if (!urls.success) throw new ZeekrError(`region lookup failed ${brief(urls)}`);
-      const check = await checkUser(family.userCenter);
-      if (!check.success) throw new ZeekrError(`user check failed ${brief(check)}`);
+      const check = await checkUser(family.userCenter, "initial");
       if (check.data?.status === 1 && check.data?.registerCountry) {
         who = check;
         break;
@@ -200,10 +228,7 @@ export class ZeekrClient {
     for (const k of ["appServer", "userCenter"]) if (!ss[k].endsWith("/")) ss[k] += "/";
     ss.projectId = PROJECT_IDS[ss.region] ?? "ZEEKR_SEA";
 
-    if (ss.userCenter !== this.family.userCenter) {
-      const check = await checkUser(ss.userCenter);
-      if (!check.success) throw new ZeekrError(`user check failed ${brief(check)}`);
-    }
+    if (ss.userCenter !== this.family.userCenter) await checkUser(ss.userCenter, "regional");
 
     const login = await this.gateway("POST", `${ss.userCenter}auth/loginByEmailEncrypt`, {
       code: "",

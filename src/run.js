@@ -47,12 +47,11 @@ export async function run(env) {
   const client = new ZeekrClient(secrets, await env.STATE.get("session", { type: "json" }));
   const done = new Set();
   try {
-    await ensureSession(client, env, false);
+    if (!(await ensureSession(client, env))) return;
     await checkCars(client, env, config, done);
   } catch (err) {
     if (!(err instanceof SessionLost)) throw err;
-    log(`${err.message}, logging in again`);
-    await ensureSession(client, env, true);
+    if (!(await ensureSession(client, env, err.message))) return;
     await checkCars(client, env, config, done);
   } finally {
     await announceUpdate();
@@ -81,16 +80,20 @@ function newer(a, b) {
   return i !== undefined && x[i] > y[i];
 }
 
-async function ensureSession(client, env, force) {
+async function ensureSession(client, env, lostReason) {
   const ss = client.session;
-  const login = force || !ss?.bearerToken || ss.email !== client.s.email;
+  const login = Boolean(lostReason) || !ss?.bearerToken || ss.email !== client.s.email;
   if (login) {
+    const reason = lostReason ? `${lostReason}, ` : "";
     // A minute's slack, so the 5-minute tick right at the interval is not held back to the next one.
     const last = Number(await env.STATE.get("lastLogin")) || 0;
     const wait = last + LOGIN_MIN_INTERVAL_MS - 60_000 - Date.now();
-    if (wait > 0) throw new Error(`login needed but held back for another ${Math.ceil(wait / 60000)} min`);
+    if (wait > 0) {
+      log(`${reason}login deferred for ${Math.ceil(wait / 60000)} min (cooldown)`);
+      return false;
+    }
     await env.STATE.put("lastLogin", String(Date.now()));
-    log(`logging in · ${ABOUT.name} ${ABOUT.version} · ${ABOUT.repo} · based on Fryyyyy/zeekr_ev_api (MIT)`);
+    log(`${reason}logging in · ${ABOUT.name} ${ABOUT.version} · ${ABOUT.repo} · based on Fryyyyy/zeekr_ev_api (MIT)`);
     await client.login();
   }
   // The car list is kept with the session, and asked for again while it is empty. The session is
@@ -107,6 +110,7 @@ async function ensureSession(client, env, force) {
     if (login || s.vins.length) await env.STATE.put("session", JSON.stringify(s));
     log(`${login ? `logged in (${s.country} account, region ${s.region}), ` : ""}${s.vins.length} car(s)`);
   }
+  return true;
 }
 
 async function checkCars(client, env, config, done) {

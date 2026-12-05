@@ -173,8 +173,8 @@ test("dry run reads but does not send or remember", async () => {
 });
 
 for (const [why, said] of [
-  ["expiry", /token expired, logging in again/],
-  ["a login elsewhere", /signed out: the account logged in elsewhere .*, logging in again/],
+  ["expiry", /token expired, logging in ·/],
+  ["a login elsewhere", /signed out: the account logged in elsewhere .*, logging in ·/],
 ]) {
   test(`session ended by ${why}: logs in again once, says why, and carries on`, async () => {
     const state = kv();
@@ -198,8 +198,35 @@ for (const [why, said] of [
     tokenValid = false;
     lostBy = why;
     calls = [];
-    await assert.rejects(run(env(state)), /held back/);
+    logs = [];
+    await run(env(state));
     assert.equal(calls.filter((c) => c.endsWith("/loginByEmailEncrypt")).length, 0);
+    assert.ok(logs.some((l) => /login deferred for \d+ min \(cooldown\)/.test(l)), logs.join("\n"));
+    assert.ok(!logs.some((l) => /logging in ·/.test(l)), logs.join("\n"));
+  });
+}
+
+for (const [host, directory, status, message, messageCategory] of [
+  ["gateway-pub-hw-em-sg.zeekrlife.com", "initial", 200, undefined, "not_provided"],
+  ["uc.test", "regional", 429, "Too many requests for me@example.com; token=SECRET", "rate_limited"],
+]) {
+  test(`a failed ${directory} user check reports safe details before password login`, async () => {
+    globalThis.fetch = async (url, init) => {
+      const u = new URL(url);
+      if (u.host === host && u.pathname.endsWith("/auth/checkUserV2")) {
+        return new Response(JSON.stringify({ success: false, code: 1001, message, data: { email: "me@example.com", token: "SECRET" } }), { status });
+      }
+      return fakeApi(url, init);
+    };
+    await assert.rejects(run(env(kv())), (err) => {
+      const prefix = "user check failed ";
+      assert.ok(err.message.startsWith(prefix));
+      assert.deepEqual(JSON.parse(err.message.slice(prefix.length)), {
+        family: "EM", directory, httpStatus: status, code: 1001, success: false, messageCategory,
+      });
+      return true;
+    });
+    assert.ok(!calls.some((c) => c.endsWith("/loginByEmailEncrypt")));
   });
 }
 

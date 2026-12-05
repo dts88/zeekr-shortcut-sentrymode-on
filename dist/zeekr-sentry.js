@@ -1,4 +1,4 @@
-// zeekr-sentry 0.4.4 — https://github.com/dts88/zeekr-shortcut-sentrymode-on (MIT) by dts88
+// zeekr-sentry 0.4.5 — https://github.com/dts88/zeekr-shortcut-sentrymode-on (MIT) by dts88
 // Turns Zeekr sentry mode on when the car is parked away from your places.
 // Single-file version: create a Worker in the Cloudflare dashboard and paste ALL of this file into its code
 // editor. Step by step: docs/setup-manual.md in the repository above.
@@ -12,7 +12,7 @@
 // src/about.js
 var ABOUT = {
   name: "zeekr-sentry",
-  version: "0.4.4",
+  version: "0.4.5",
   author: "dts88",
   repo: "https://github.com/dts88/zeekr-shortcut-sentrymode-on",
   license: "MIT",
@@ -356,6 +356,41 @@ async function readJson(resp) {
   }
 }
 var brief = (r) => JSON.stringify({ code: r?.code, msg: r?.msg, status: r?.status, error: r?.error });
+function userCheckDetails(r, family, directory) {
+  const numeric = (v) => (typeof v === "string" || typeof v === "number") && /^\d{1,8}$/.test(v) ? v : void 0;
+  const messages = [
+    r.msg,
+    r.message,
+    r.error,
+    r.error_description,
+    r.errorMessage,
+    r.detail,
+    r.data?.msg,
+    r.data?.message,
+    r.data?.error,
+    r.data?.errorMessage
+  ].filter((v) => typeof v === "string" && v.trim());
+  const labels = [
+    ["rate_limited", /rate limit|too many requests|too many attempts/i],
+    ["verification_required", /verification required|captcha|verify your identity/i],
+    ["access_denied", /invalid access key|access denied|forbidden|unauthorized/i],
+    ["account_locked", /account (?:is )?(?:locked|disabled)/i],
+    ["user_not_found", /(?:user|account) (?:was )?not found|(?:user|account) does not exist/i],
+    ["service_unavailable", /service unavailable|system busy|internal server error/i]
+  ];
+  const category = labels.find(([, pattern]) => messages.some((message) => pattern.test(message)))?.[0];
+  return JSON.stringify({
+    family,
+    directory,
+    httpStatus: r.httpStatus,
+    code: numeric(r.code),
+    success: typeof r.success === "boolean" ? r.success : void 0,
+    status: numeric(r.status),
+    userStatus: numeric(r.data?.status),
+    userCode: numeric(r.data?.code),
+    messageCategory: category ?? (messages.length ? "unrecognized" : "not_provided")
+  });
+}
 function noAccount(rejected) {
   if (rejected.length === FAMILIES.length) return "Zeekr does not accept the app keys (HMAC_ACCESS_KEY, HMAC_SECRET_KEY)";
   const searched = FAMILIES.filter((f) => !rejected.includes(f.name));
@@ -385,7 +420,7 @@ var ZeekrClient = class {
       body: body === void 0 ? void 0 : JSON.stringify(body),
       signal: AbortSignal.timeout(TIMEOUT_MS)
     });
-    return readJson(resp);
+    return { ...await readJson(resp), httpStatus: resp.status };
   }
   async app(method, path, { query = "", body, vin } = {}) {
     const ss = this.session;
@@ -421,7 +456,13 @@ var ZeekrClient = class {
   async login() {
     const ss = { deviceId: this.session?.deviceId ?? crypto.randomUUID(), email: this.s.email };
     this.authToken = null;
-    const checkUser = (userCenter) => this.gateway("POST", `${userCenter}auth/checkUserV2`, { email: this.s.email, checkType: "1" });
+    const checkUser = async (userCenter, directory) => {
+      const check = await this.gateway("POST", `${userCenter}auth/checkUserV2`, { email: this.s.email, checkType: "1" });
+      if (!check.success || check.httpStatus >= 400) {
+        throw new ZeekrError(`user check failed ${userCheckDetails(check, this.family.name, directory)}`);
+      }
+      return check;
+    };
     const rejected = [];
     let urls;
     let who = null;
@@ -433,8 +474,7 @@ var ZeekrClient = class {
         continue;
       }
       if (!urls.success) throw new ZeekrError(`region lookup failed ${brief(urls)}`);
-      const check = await checkUser(family.userCenter);
-      if (!check.success) throw new ZeekrError(`user check failed ${brief(check)}`);
+      const check = await checkUser(family.userCenter, "initial");
       if (check.data?.status === 1 && check.data?.registerCountry) {
         who = check;
         break;
@@ -452,10 +492,7 @@ var ZeekrClient = class {
     }
     for (const k of ["appServer", "userCenter"]) if (!ss[k].endsWith("/")) ss[k] += "/";
     ss.projectId = PROJECT_IDS[ss.region] ?? "ZEEKR_SEA";
-    if (ss.userCenter !== this.family.userCenter) {
-      const check = await checkUser(ss.userCenter);
-      if (!check.success) throw new ZeekrError(`user check failed ${brief(check)}`);
-    }
+    if (ss.userCenter !== this.family.userCenter) await checkUser(ss.userCenter, "regional");
     const login = await this.gateway("POST", `${ss.userCenter}auth/loginByEmailEncrypt`, {
       code: "",
       codeId: "",
@@ -630,12 +667,11 @@ async function run(env) {
   const client = new ZeekrClient(secrets, await env.STATE.get("session", { type: "json" }));
   const done = /* @__PURE__ */ new Set();
   try {
-    await ensureSession(client, env, false);
+    if (!await ensureSession(client, env)) return;
     await checkCars(client, env, config, done);
   } catch (err) {
     if (!(err instanceof SessionLost)) throw err;
-    log(`${err.message}, logging in again`);
-    await ensureSession(client, env, true);
+    if (!await ensureSession(client, env, err.message)) return;
     await checkCars(client, env, config, done);
   } finally {
     await announceUpdate();
@@ -658,15 +694,19 @@ function newer(a, b) {
   const i = [0, 1, 2].find((k) => x[k] !== y[k]);
   return i !== void 0 && x[i] > y[i];
 }
-async function ensureSession(client, env, force) {
+async function ensureSession(client, env, lostReason) {
   const ss = client.session;
-  const login = force || !ss?.bearerToken || ss.email !== client.s.email;
+  const login = Boolean(lostReason) || !ss?.bearerToken || ss.email !== client.s.email;
   if (login) {
+    const reason = lostReason ? `${lostReason}, ` : "";
     const last = Number(await env.STATE.get("lastLogin")) || 0;
     const wait = last + LOGIN_MIN_INTERVAL_MS - 6e4 - Date.now();
-    if (wait > 0) throw new Error(`login needed but held back for another ${Math.ceil(wait / 6e4)} min`);
+    if (wait > 0) {
+      log(`${reason}login deferred for ${Math.ceil(wait / 6e4)} min (cooldown)`);
+      return false;
+    }
     await env.STATE.put("lastLogin", String(Date.now()));
-    log(`logging in · ${ABOUT.name} ${ABOUT.version} · ${ABOUT.repo} · based on Fryyyyy/zeekr_ev_api (MIT)`);
+    log(`${reason}logging in · ${ABOUT.name} ${ABOUT.version} · ${ABOUT.repo} · based on Fryyyyy/zeekr_ev_api (MIT)`);
     await client.login();
   }
   if (login || !client.session.vins?.length) {
@@ -680,6 +720,7 @@ async function ensureSession(client, env, force) {
     if (login || s.vins.length) await env.STATE.put("session", JSON.stringify(s));
     log(`${login ? `logged in (${s.country} account, region ${s.region}), ` : ""}${s.vins.length} car(s)`);
   }
+  return true;
 }
 async function checkCars(client, env, config, done) {
   for (const vin of client.session.vins ?? []) {
