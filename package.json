@@ -1,6 +1,6 @@
 {
   "name": "zeekr-shortcut-sentrymode-on",
-  "version": "0.4.5",
+  "version": "0.4.6",
   "private": true,
   "type": "module",
   "description": "Turns on Zeekr sentry mode when the car is parked outside your geofences (Cloudflare Workers)",

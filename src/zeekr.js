@@ -1,5 +1,6 @@
 // Minimal Zeekr overseas API client: login, vehicle list, status, sentry mode.
-// Endpoints, headers and login sequence follow Fryyyyy/zeekr_ev_api (MIT) v0.1.15.
+// Endpoints and login sequence follow Fryyyyy/zeekr_ev_api (MIT) v0.1.15.
+// Gateway device headers include its December 2026 login hotfix (PR #49).
 
 import { appSignature, encryptPassword, encryptVin, gatewayHeaders } from "./crypto.js";
 
@@ -57,13 +58,13 @@ const GATEWAY_HEADERS = {
   "call-source": "android",
   "client-id": CLIENT_ID,
   "Content-Type": "application/json; charset=UTF-8",
-  "device-name": "sdk_gphone64_x86_64",
+  "device-name": "SM-A525F",
   "device-type": "app",
   language: "en",
   msgappid: "11002",
   msgclientid: "1003",
   "tmp-tenant-code": "3300743799505195008",
-  "user-agent": "Device/GoogleAppName/com.zeekr.globalAppVersion/1.4.1Platform/androidOSVersion/16Ditto/true",
+  "user-agent": "Device/samsungAppName/com.zeekr.overseasAppVersion/3.0.6Platform/androidOSVersion/14Ditto/true",
 };
 
 const TIMEOUT_MS = 30_000;
