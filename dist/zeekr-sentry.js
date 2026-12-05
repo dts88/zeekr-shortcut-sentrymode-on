@@ -1,4 +1,4 @@
-// zeekr-sentry 0.4.4 — https://github.com/dts88/zeekr-shortcut-sentrymode-on (MIT) by dts88
+// zeekr-sentry 0.4.5 — https://github.com/dts88/zeekr-shortcut-sentrymode-on (MIT) by dts88
 // Turns Zeekr sentry mode on when the car is parked away from your places.
 // Single-file version: create a Worker in the Cloudflare dashboard and paste ALL of this file into its code
 // editor. Step by step: docs/setup-manual.md in the repository above.
@@ -12,7 +12,7 @@
 // src/about.js
 var ABOUT = {
   name: "zeekr-sentry",
-  version: "0.4.4",
+  version: "0.4.5",
   author: "dts88",
   repo: "https://github.com/dts88/zeekr-shortcut-sentrymode-on",
   license: "MIT",
@@ -329,13 +329,13 @@ var GATEWAY_HEADERS = {
   "call-source": "android",
   "client-id": CLIENT_ID,
   "Content-Type": "application/json; charset=UTF-8",
-  "device-name": "sdk_gphone64_x86_64",
+  "device-name": "SM-A525F",
   "device-type": "app",
   language: "en",
   msgappid: "11002",
   msgclientid: "1003",
   "tmp-tenant-code": "3300743799505195008",
-  "user-agent": "Device/GoogleAppName/com.zeekr.globalAppVersion/1.4.1Platform/androidOSVersion/16Ditto/true"
+  "user-agent": "Device/samsungAppName/com.zeekr.overseasAppVersion/3.0.6Platform/androidOSVersion/14Ditto/true"
 };
 var TIMEOUT_MS = 3e4;
 var ZeekrError = class extends Error {
