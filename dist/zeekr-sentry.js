@@ -1,4 +1,4 @@
-// zeekr-sentry 0.4.6 — https://github.com/dts88/zeekr-shortcut-sentrymode-on (MIT) by dts88
+// zeekr-sentry 0.4.7 — https://github.com/dts88/zeekr-shortcut-sentrymode-on (MIT) by dts88
 // Turns Zeekr sentry mode on when the car is parked away from your places.
 // Single-file version: create a Worker in the Cloudflare dashboard and paste ALL of this file into its code
 // editor. Step by step: docs/setup-manual.md in the repository above.
@@ -12,7 +12,7 @@
 // src/about.js
 var ABOUT = {
   name: "zeekr-sentry",
-  version: "0.4.6",
+  version: "0.4.7",
   author: "dts88",
   repo: "https://github.com/dts88/zeekr-shortcut-sentrymode-on",
   license: "MIT",
@@ -728,6 +728,7 @@ async function checkCars(client, env, config, done) {
     const tag = "car …" + vin.slice(-6);
     try {
       const status = await client.status(vin);
+      await logStatusOnce(status, tag, vin, env);
       const remote = await client.remoteState(vin).catch((err) => {
         if (err instanceof SessionLost) throw err;
         log(`${tag} remote state: ${err.message}`);
@@ -759,6 +760,21 @@ async function checkCars(client, env, config, done) {
       if (err instanceof SessionLost) throw err;
       log(`${tag} error: ${err.message}`);
     }
+  }
+}
+async function logStatusOnce(status, tag, vin, env) {
+  const key = `diagnostic:full-status:${ABOUT.version}:${vin}`;
+  try {
+    if (await env.STATE.get(key)) return;
+    const json = JSON.stringify(status);
+    const size = 6e3;
+    const total = Math.max(1, Math.ceil(json.length / size));
+    for (let part = 0; part < total; part++) {
+      log(`${tag} status[${part + 1}/${total}] ${json.slice(part * size, (part + 1) * size)}`);
+    }
+    await env.STATE.put(key, "logged");
+  } catch (err) {
+    log(`${tag} status diagnostic failed: ${err.message}`);
   }
 }
 function describe(car, fences) {

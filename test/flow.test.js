@@ -117,6 +117,7 @@ function fakeApi(url, init) {
         position: { latitude: String(car.lat), longitude: String(car.lon) },
       },
       additionalVehicleStatus: { drivingBehaviourStatus: { gearAutoStatus: car.gear ?? "0" }, electricVehicleStatus: { chargeLevel: "80" } },
+      ...car.extraStatus,
     });
   }
   if (p.endsWith("/getVehicleState")) return ok({ vstdModeState: car.sentry ? "1" : "0" });
@@ -170,6 +171,21 @@ test("at home nothing is sent", async () => {
   car = { engine: "engine-off", lat: 1.3005, lon: 103.8, sentry: false };
   await run(env(kv()));
   assert.equal(sent(), 0);
+});
+
+test("full status diagnostic preserves unknown fields and logs only once per car", async () => {
+  const state = kv();
+  car.extraStatus = { unknownCabinField: { example: "x".repeat(14000), mode: "camp" } };
+  await run(env(state));
+  const parts = logs.filter((line) => / status\[\d+\/\d+\] /.test(line));
+  assert.equal(parts.length, 3);
+  const captured = JSON.parse(parts.map((line) => line.replace(/^.*? status\[\d+\/\d+\] /, "")).join(""));
+  assert.deepEqual(captured.unknownCabinField, car.extraStatus.unknownCabinField);
+  assert.equal(captured.additionalVehicleStatus.electricVehicleStatus.chargeLevel, "80");
+  assert.ok(!parts.join("").includes("BEARER"));
+  logs = [];
+  await run(env(state));
+  assert.ok(!logs.some((line) => / status\[/.test(line)));
 });
 
 test("dry run reads but does not send or remember", async () => {
