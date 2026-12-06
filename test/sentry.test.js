@@ -5,16 +5,24 @@ import { MAX_ATTEMPTS, decide, distanceM, parseGeofences, readCar } from "../src
 const HOME = { name: "Home", lat: 1.3, lon: 103.8, radius_m: 200 };
 const cfg = { fences: [HOME] };
 const away = { lat: 1.35, lon: 103.85 };
-const car = (o = {}) => ({ gear: "P", speed: 0, position: away, battery: 80, sentry: false, parkingComfort: false, ...o });
+const car = (o = {}) => ({ gear: "P", speed: 0, position: away, battery: 80, sentry: false, parkingComfort: false, locked: true, doorsClosed: true, ...o });
 const status = (basic, running) => ({
   basicVehicleStatus: { position: { latitude: "1.35", longitude: "103.85" }, ...basic },
-  additionalVehicleStatus: { drivingBehaviourStatus: running, electricVehicleStatus: { chargeLevel: "76" } },
+  additionalVehicleStatus: {
+    drivingBehaviourStatus: running, electricVehicleStatus: { chargeLevel: "76" },
+    drivingSafetyStatus: {
+      centralLockingStatus: "1", doorLockStatusDriver: "1", doorLockStatusPassenger: "1",
+      doorLockStatusDriverRear: "1", doorLockStatusPassengerRear: "1",
+      doorOpenStatusDriver: "0", doorOpenStatusPassenger: "0", doorOpenStatusDriverRear: "0",
+      doorOpenStatusPassengerRear: "0", trunkOpenStatus: "0", engineHoodOpenStatus: "0",
+    },
+  },
 });
 
 test("readCar maps the API fields", () => {
   // drivingBehaviourStatus as the car reports it when parked.
   const c = readCar(status({ speed: "0.0" }, { transimissionGearPostion: "", gearAutoStatus: "0", gearManualStatus: "" }), { vstdModeState: "0" });
-  assert.deepEqual(c, { gear: "P", speed: 0, usage: null, position: away, battery: 76, sentry: false, parkingComfort: null });
+  assert.deepEqual(c, { gear: "P", speed: 0, usage: null, position: away, battery: 76, sentry: false, parkingComfort: null, locked: true, doorsClosed: true });
   assert.equal(readCar(status({ usageMode: 1 }, {}), null).usage, "1");
   const unknown = readCar({ basicVehicleStatus: { position: { latitude: "0", longitude: "0" } } }, null);
   assert.equal(unknown.gear, null);
@@ -75,6 +83,38 @@ test("Parking Comfort and unknown comfort state preserve the attempt allowance",
   const ready = decide(car({ parkingComfort: false, usage: "1" }), parking, cfg);
   assert.equal(ready.action, "enable");
   assert.equal(ready.parking.attempts, 4);
+});
+
+test("door and lock readings require all explicit values for confirmation", () => {
+  const s = status({}, {});
+  assert.equal(readCar(s, {}).locked, true);
+  assert.equal(readCar(s, {}).doorsClosed, true);
+  s.additionalVehicleStatus.drivingSafetyStatus.doorLockStatusPassenger = null;
+  assert.equal(readCar(s, {}).locked, null);
+  s.additionalVehicleStatus.drivingSafetyStatus.doorLockStatusPassenger = "0";
+  assert.equal(readCar(s, {}).locked, false);
+  s.additionalVehicleStatus.drivingSafetyStatus.engineHoodOpenStatus = null;
+  assert.equal(readCar(s, {}).doorsClosed, null);
+  s.additionalVehicleStatus.drivingSafetyStatus.engineHoodOpenStatus = "1";
+  assert.equal(readCar(s, {}).doorsClosed, false);
+  assert.equal(readCar({}, {}).locked, null);
+  assert.equal(readCar({}, {}).doorsClosed, null);
+});
+
+test("an unlocked car is eligible for locking only with opt-in and all preconditions", () => {
+  const unlocked = car({ locked: false });
+  assert.equal(decide(unlocked, null, cfg).action, "none");
+  const optIn = { ...cfg, lockBeforeSentry: true };
+  const r = decide(unlocked, null, optIn);
+  assert.equal(r.action, "lock");
+  assert.equal(r.parking.attempts, 0);
+  for (const override of [
+    { doorsClosed: false }, { doorsClosed: null }, { locked: null }, { battery: null },
+    { battery: 15 }, { parkingComfort: true }, { parkingComfort: null }, { usage: "13" },
+    { gear: "3" }, { position: HOME }, { sentry: true }, { sentry: null },
+  ]) assert.equal(decide({ ...unlocked, ...override }, null, optIn).action, "none", JSON.stringify(override));
+  assert.equal(decide(unlocked, { position: away, attempts: 6, seenOn: false }, optIn).action, "none");
+  assert.equal(decide(unlocked, { position: away, attempts: 0, seenOn: true }, optIn).action, "none");
 });
 
 test("inside geofence -> leave alone, no attempt used", () => {

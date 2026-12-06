@@ -126,12 +126,28 @@ async function checkCars(client, env, config, done) {
         return null;
       });
       if (remote !== null) await logResponseOnce("remoteState", remote, tag, vin, env);
-      const car = readCar(status, remote);
+      let car = readCar(status, remote);
       const key = `parking:${vin}`;
       const before = await env.STATE.get(key, { type: "json" });
-      const { parking, action, reason } = decide(car, before, config);
+      let decision = decide(car, before, config);
 
-      log(`${tag} ${describe(car, config.fences)} -> ${action}: ${reason}`);
+      log(`${tag} ${describe(car, config.fences)} -> ${decision.action}: ${decision.reason}`);
+      if (decision.action === "lock") {
+        if (config.dryRun) log(`${tag} DRY_RUN, lock and sentry commands not sent`);
+        else {
+          try {
+            await client.lockDoors(vin);
+            log(`${tag} lock command sent, waiting for confirmation`);
+            ({ car, decision } = await confirmLock(client, vin, before, config));
+            log(`${tag} ${describe(car, config.fences)} -> ${decision.action}: ${decision.reason}`);
+          } catch (err) {
+            if (err instanceof SessionLost) throw err;
+            log(`${tag} locking failed: ${err.message}`);
+            decision = { ...decision, action: "none" };
+          }
+        }
+      }
+      const { parking, action } = decision;
       if (action === "enable") {
         if (config.dryRun) log(`${tag} DRY_RUN, command not sent`);
         else {
@@ -139,6 +155,14 @@ async function checkCars(client, env, config, done) {
           try {
             await client.startSentry(vin);
             log(`${tag} sentry start sent`);
+            // A verification failure still counts this command and does not resend it.
+            try {
+              await new Promise((resolve) => setTimeout(resolve, 3000));
+              const confirmed = await client.remoteState(vin);
+              log(`${tag} sentry verification: ${String(confirmed.vstdModeState) === "1" ? "on" : "activation not confirmed"}`);
+            } catch (err) {
+              log(`${tag} sentry verification failed: ${err.message}; will check next tick`);
+            }
           } catch (err) {
             if (err instanceof SessionLost) throw err;
             log(`${tag} sentry start failed: ${err.message}`);
@@ -155,6 +179,21 @@ async function checkCars(client, env, config, done) {
       log(`${tag} error: ${err.message}`);
     }
   }
+}
+
+// Recheck every eligibility rule using fresh readings after the lock command.
+async function confirmLock(client, vin, before, config) {
+  let car;
+  let decision;
+  for (let poll = 0; poll < 4; poll++) {
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    const status = await client.status(vin);
+    const remote = await client.remoteState(vin);
+    car = readCar(status, remote);
+    decision = decide(car, before, config);
+    if (decision.action !== "lock") return { car, decision };
+  }
+  return { car, decision: { ...decision, action: "none", reason: "locking not confirmed; sentry deferred" } };
 }
 
 // Temporary diagnostic: capture each car's full responses once for this release.
@@ -183,6 +222,7 @@ function describe(car, fences) {
     `battery=${car.battery ?? "?"}%`,
     `sentry=${car.sentry === null ? "?" : car.sentry ? "on" : "off"}`,
     `parkingComfort=${car.parkingComfort === null ? "?" : car.parkingComfort ? "on" : "off"}`,
+    `locked=${car.locked === null ? "?" : car.locked ? "yes" : "no"}`,
   ];
   if (!car.position) parts.push("position=?");
   else if (!fences.length) parts.push("no geofences set");
@@ -208,5 +248,6 @@ function readConfig(env) {
   return {
     fences: parseGeofences(env.GEOFENCES),
     dryRun: /^(true|1|yes)$/i.test(String(env.DRY_RUN ?? "").trim()),
+    lockBeforeSentry: /^(true|1|yes)$/i.test(String(env.LOCK_BEFORE_SENTRY ?? "").trim()),
   };
 }

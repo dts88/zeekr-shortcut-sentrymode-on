@@ -64,6 +64,7 @@ let published; // version in the public repository's package.json; null: unreach
 let vins; // the account's cars; null: the vehicle list fails
 let refused; // the sentry command is refused
 let lostAtCommand; // the next sentry command finds the session gone
+let commands;
 
 function fakeApi(url, init) {
   const u = new URL(url);
@@ -116,7 +117,21 @@ function fakeApi(url, init) {
         usageMode: car.usage ?? "1",
         position: { latitude: String(car.lat), longitude: String(car.lon) },
       },
-      additionalVehicleStatus: { drivingBehaviourStatus: { gearAutoStatus: car.gear ?? "0" }, electricVehicleStatus: { chargeLevel: "80" } },
+      additionalVehicleStatus: {
+        drivingBehaviourStatus: { gearAutoStatus: car.gear ?? "0" },
+        electricVehicleStatus: { chargeLevel: car.battery === undefined ? "80" : car.battery },
+        drivingSafetyStatus: {
+          centralLockingStatus: car.locked === false ? "0" : "1",
+          doorLockStatusDriver: car.locked === false ? "0" : "1",
+          doorLockStatusPassenger: car.locked === false ? "0" : "1",
+          doorLockStatusDriverRear: car.locked === false ? "0" : "1",
+          doorLockStatusPassengerRear: car.locked === false ? "0" : "1",
+          doorOpenStatusDriver: car.doorOpen ? "1" : "0",
+          doorOpenStatusPassenger: "0", doorOpenStatusDriverRear: "0",
+          doorOpenStatusPassengerRear: "0", trunkOpenStatus: "0", engineHoodOpenStatus: "0",
+          ...car.safety,
+        },
+      },
       ...car.extraStatus,
     });
   }
@@ -125,6 +140,15 @@ function fakeApi(url, init) {
     return ok({ vstdModeState: car.sentry ? "1" : "0", parkingComfortState: "1", ...car.extraRemote });
   }
   if (p.endsWith("/remoteControl/control")) {
+    const body = JSON.parse(init.body);
+    commands.push(body);
+    if (body.serviceId === "RDL") {
+      assert.deepEqual(body, { command: "start", serviceId: "RDL", setting: { serviceParameters: [{ key: "door", value: "all" }] } });
+      if (car.lockRefused) return new Response(JSON.stringify({ success: false, code: "4001", msg: "refused" }));
+      if (!car.lockUnconfirmed) car.locked = true;
+      car.afterLock?.();
+      return ok(null);
+    }
     if (lostAtCommand) {
       lostAtCommand = false;
       tokenValid = false;
@@ -133,16 +157,25 @@ function fakeApi(url, init) {
     assert.deepEqual(JSON.parse(init.body), { command: "start", serviceId: "RSM", setting: { serviceParameters: [{ key: "rsm", value: "6" }] } });
     assert.ok(headers.get("x-vin"));
     projectId = headers.get("x-project-id");
+    if (!refused) {
+      if (car.confirmSentry) car.sentry = true;
+      car.afterSentry?.();
+    }
     return refused ? new Response(JSON.stringify({ success: false, code: "4001", msg: "refused" })) : ok(null);
   }
   return ok({});
 }
 
 const env = (state, vars = {}) => ({ ...SECRETS, GEOFENCES: "Home, 1.3, 103.8, 200", DRY_RUN: false, STATE: state, ...vars });
-const sent = () => calls.filter((c) => c.endsWith("/remoteControl/control")).length;
+const sent = () => {
+  const recent = calls.filter((c) => c.endsWith("/remoteControl/control")).length;
+  return recent ? commands.slice(-recent).filter((c) => c.serviceId === "RSM").length : 0;
+};
 
-beforeEach(() => {
+beforeEach((t) => {
+  t.mock.method(globalThis, "setTimeout", (callback) => { queueMicrotask(callback); return 0; });
   calls = [];
+  commands = [];
   logs = [];
   tokenValid = false;
   lostBy = "expiry";
@@ -174,6 +207,75 @@ test("at home nothing is sent", async () => {
   car = { engine: "engine-off", lat: 1.3005, lon: 103.8, sentry: false };
   await run(env(kv()));
   assert.equal(sent(), 0);
+});
+
+test("automatic locking is off by default, and an unlocked car uses no attempt", async () => {
+  const state = kv();
+  car.locked = false;
+  await run(env(state));
+  assert.deepEqual(commands, []);
+  assert.equal(JSON.parse(state.m.get("parking:VIN0000000000ABC123")).attempts, 0);
+  assert.ok(logs.some((l) => /automatic locking is off/.test(l)));
+});
+
+test("opt-in locks first, confirms the locks, then starts and verifies sentry", async () => {
+  const state = kv();
+  car.locked = false;
+  car.confirmSentry = true;
+  await run(env(state, { LOCK_BEFORE_SENTRY: "true" }));
+  assert.deepEqual(commands.map((c) => c.serviceId), ["RDL", "RSM"]);
+  assert.equal(JSON.parse(state.m.get("parking:VIN0000000000ABC123")).attempts, 1);
+  const lock = calls.findIndex((c) => c.endsWith("/remoteControl/control"));
+  const nextCommand = calls.findIndex((c, i) => i > lock && c.endsWith("/remoteControl/control"));
+  assert.ok(calls.slice(lock + 1, nextCommand).some((c) => c.endsWith("/status/latest")));
+  assert.ok(calls.slice(lock + 1, nextCommand).some((c) => c.endsWith("/getVehicleState")));
+  assert.ok(logs.some((l) => /sentry verification: on/.test(l)));
+});
+
+for (const scenario of ["refused", "unconfirmed", "one door still unlocked"]) {
+  test(`automatic locking ${scenario}: no sentry command or attempt`, async () => {
+    const state = kv();
+    car.locked = false;
+    if (scenario === "refused") car.lockRefused = true;
+    if (scenario === "unconfirmed") car.lockUnconfirmed = true;
+    if (scenario === "one door still unlocked") car.safety = { doorLockStatusPassenger: "0" };
+    await run(env(state, { LOCK_BEFORE_SENTRY: "true" }));
+    assert.deepEqual(commands.map((c) => c.serviceId), ["RDL"]);
+    assert.equal(JSON.parse(state.m.get("parking:VIN0000000000ABC123")).attempts, 0);
+  });
+}
+
+for (const [name, change] of [
+  ["Parking Comfort turns on", () => { car.extraRemote = { parkingComfortState: "2" }; }],
+  ["a door opens", () => { car.doorOpen = true; }],
+  ["car is inside Home", () => { car.lat = 1.3; car.lon = 103.8; }],
+  ["lock state becomes unknown", () => { car.safety = { centralLockingStatus: null }; }],
+]) {
+  test(`rechecks after locking when ${name}`, async () => {
+    const state = kv();
+    car.locked = false;
+    car.afterLock = change;
+    await run(env(state, { LOCK_BEFORE_SENTRY: "true" }));
+    assert.deepEqual(commands.map((c) => c.serviceId), ["RDL"]);
+    assert.equal(JSON.parse(state.m.get("parking:VIN0000000000ABC123")).attempts, 0);
+  });
+}
+
+test("dry run does not lock an eligible unlocked car", async () => {
+  const state = kv();
+  car.locked = false;
+  await run(env(state, { LOCK_BEFORE_SENTRY: "true", DRY_RUN: "true" }));
+  assert.deepEqual(commands, []);
+  assert.equal(state.m.has("parking:VIN0000000000ABC123"), false);
+});
+
+test("verification failure after sending sentry still counts one attempt without resending", async () => {
+  const state = kv();
+  car.afterSentry = () => { car.remoteFails = true; };
+  await run(env(state));
+  assert.deepEqual(commands.map((c) => c.serviceId), ["RSM"]);
+  assert.equal(JSON.parse(state.m.get("parking:VIN0000000000ABC123")).attempts, 1);
+  assert.ok(logs.some((l) => /sentry verification failed/.test(l)));
 });
 
 test("hours in Parking Comfort use no sentry attempts, then an off reading allows a start", async () => {

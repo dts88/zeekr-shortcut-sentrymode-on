@@ -288,6 +288,15 @@ export class ZeekrClient {
     return r.data ?? {};
   }
 
+  // Remote door locking, matching the Home Assistant integration.
+  async lockDoors(vin) {
+    const r = await this.app("POST", "ms-remote-control/v1.0/remoteControl/control", {
+      vin,
+      body: { command: "start", serviceId: "RDL", setting: { serviceParameters: [{ key: "door", value: "all" }] } },
+    });
+    if (!r.success) throw new ZeekrError(`lock command rejected ${brief(r)}`);
+  }
+
   // Same command the Home Assistant integration sends to switch Sentry Mode on.
   async startSentry(vin) {
     const r = await this.app("POST", "ms-remote-control/v1.0/remoteControl/control", {

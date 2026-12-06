@@ -48,6 +48,8 @@ Every 5 minutes the program checks your car:
 | being driven | does nothing |
 | parked within one of your places (for example at home) | does nothing |
 | Parking Comfort/Camp Mode is on, or its state is unknown | waits without using a sentry-start attempt |
+| a door, trunk or hood is open, or its state is unknown | waits without locking or starting sentry |
+| otherwise eligible, but unlocked | waits for locking; optionally locks first when `LOCK_BEFORE_SENTRY=true` |
 | parked elsewhere, battery at least 20%, sentry mode off | **turns sentry mode on**, trying up to 6 times per parking (once every 5 minutes) |
 | parked, and sentry mode was on during this parking but has been turned off (by you or by the car) | leaves it off |
 
@@ -55,6 +57,19 @@ Parked means in P. The program waits while Parking Comfort/Camp Mode is on, or w
 usage mode 4 or 13, without using up its tries. On the tested car, remote-state `parkingComfortState`
 is 2 while Parking Comfort/Camp Mode is on and 1 while off. Missing or unrecognized values also
 pause attempts. These readings do not establish whether the cabin is occupied. It never turns sentry mode off.
+
+**Optional locking before sentry**
+
+`LOCK_BEFORE_SENTRY` defaults to off. To opt in, add a text variable named `LOCK_BEFORE_SENTRY`
+with value `true` in the Worker's settings. The Worker sends a lock command only when the car is
+otherwise eligible for sentry, its battery is known, all doors, trunk and hood are confirmed closed,
+and Parking Comfort/Camp Mode is confirmed off. These conditions do not detect an empty cabin.
+
+After locking, it reads the car and remote state again and rechecks every rule. All four door locks
+and central locking must be confirmed locked before sentry-start is sent. A rejected or unconfirmed lock
+uses no sentry attempt. It polls up to four times, three seconds apart; if locking is still unconfirmed,
+it waits for the next scheduled run. After a sentry command, it reads back the sentry state and logs whether
+activation was confirmed. `DRY_RUN=true` sends neither lock nor sentry commands.
 
 ---
 
@@ -370,6 +385,11 @@ Look at the reason after `-> none:` in the log:
 | `gear unknown` | Zeekr did not report the car's gear; the parking is kept as it was |
 | `Parking Comfort/Camp Mode is on` | waits for the mode to be switched off, without using a try |
 | `Parking Comfort state unknown` | waits for a recognized Parking Comfort reading, without using a try |
+| `waiting for car to be locked (automatic locking is off)` | lock the car yourself, or opt in with `LOCK_BEFORE_SENTRY=true` |
+| `lock state unknown` | waits for a known lock reading |
+| `a door, trunk or hood is open` | waits until they are all closed |
+| `door state unknown` | waits for all door, trunk and hood readings |
+| `locking not confirmed; sentry deferred` | the API accepted the lock command, but the car has not confirmed locking yet; no sentry try was used |
 | `car in use (usage 13)` | the car reports an active power state; attempts wait until that changes |
 
 ### Other log messages

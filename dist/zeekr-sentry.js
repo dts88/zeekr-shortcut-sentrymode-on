@@ -1,4 +1,4 @@
-// zeekr-sentry 0.4.9 — https://github.com/dts88/zeekr-shortcut-sentrymode-on (MIT) by dts88
+// zeekr-sentry 0.4.10 — https://github.com/dts88/zeekr-shortcut-sentrymode-on (MIT) by dts88
 // Turns Zeekr sentry mode on when the car is parked away from your places.
 // Single-file version: create a Worker in the Cloudflare dashboard and paste ALL of this file into its code
 // editor. Step by step: docs/setup-manual.md in the repository above.
@@ -12,7 +12,7 @@
 // src/about.js
 var ABOUT = {
   name: "zeekr-sentry",
-  version: "0.4.9",
+  version: "0.4.10",
   author: "dts88",
   repo: "https://github.com/dts88/zeekr-shortcut-sentrymode-on",
   license: "MIT",
@@ -542,6 +542,14 @@ var ZeekrClient = class {
     if (!r.success) throw new ZeekrError(`remote state failed ${brief(r)}`);
     return r.data ?? {};
   }
+  // Remote door locking, matching the Home Assistant integration.
+  async lockDoors(vin) {
+    const r = await this.app("POST", "ms-remote-control/v1.0/remoteControl/control", {
+      vin,
+      body: { command: "start", serviceId: "RDL", setting: { serviceParameters: [{ key: "door", value: "all" }] } }
+    });
+    if (!r.success) throw new ZeekrError(`lock command rejected ${brief(r)}`);
+  }
   // Same command the Home Assistant integration sends to switch Sentry Mode on.
   async startSentry(vin) {
     const r = await this.app("POST", "ms-remote-control/v1.0/remoteControl/control", {
@@ -558,6 +566,11 @@ var MAX_ATTEMPTS = 6;
 var MIN_BATTERY = 20;
 var IN_USE = /* @__PURE__ */ new Set(["4", "13"]);
 var num = (v) => v === void 0 || v === null || v === "" || Number.isNaN(Number(v)) ? null : Number(v);
+function allStates(values, expected, other) {
+  const states = values.map(String);
+  if (states.some((v) => v === other)) return false;
+  return states.every((v) => v === expected) ? true : null;
+}
 function readCar(status, remoteState) {
   const basic = status.basicVehicleStatus ?? {};
   const extra = status.additionalVehicleStatus ?? {};
@@ -568,6 +581,7 @@ function readCar(status, remoteState) {
   const gear = num(extra.drivingBehaviourStatus?.gearAutoStatus);
   const speed = num(basic.speed);
   const usage = basic.usageMode;
+  const safety = extra.drivingSafetyStatus ?? {};
   return {
     gear: gear === null ? null : gear === 0 ? "P" : String(gear),
     speed,
@@ -576,7 +590,22 @@ function readCar(status, remoteState) {
     battery: num(extra.electricVehicleStatus?.chargeLevel),
     sentry: sentry === void 0 || sentry === null ? null : ["1", "true"].includes(String(sentry).toLowerCase()),
     // Verified on this car: 2 while Parking Comfort/Camp Mode is on, 1 while off.
-    parkingComfort: String(comfort) === "2" ? true : String(comfort) === "1" ? false : null
+    parkingComfort: String(comfort) === "2" ? true : String(comfort) === "1" ? false : null,
+    locked: allStates([
+      safety.centralLockingStatus,
+      safety.doorLockStatusDriver,
+      safety.doorLockStatusPassenger,
+      safety.doorLockStatusDriverRear,
+      safety.doorLockStatusPassengerRear
+    ], "1", "0"),
+    doorsClosed: allStates([
+      safety.doorOpenStatusDriver,
+      safety.doorOpenStatusPassenger,
+      safety.doorOpenStatusDriverRear,
+      safety.doorOpenStatusPassengerRear,
+      safety.trunkOpenStatus,
+      safety.engineHoodOpenStatus
+    ], "0", "1")
   };
 }
 function distanceM(a, b) {
@@ -608,7 +637,7 @@ function parseGeofences(text) {
     return { name, lat, lon, radius_m: radius };
   });
 }
-function decide(car, parking, { fences }) {
+function decide(car, parking, { fences, lockBeforeSentry = false }) {
   if (car.gear === null) {
     const seen = parking && car.sentry === true && !parking.seenOn ? { ...parking, seenOn: true } : parking;
     return { parking: seen, action: "none", reason: "gear unknown" };
@@ -636,6 +665,15 @@ function decide(car, parking, { fences }) {
   }
   if (IN_USE.has(car.usage)) return { parking: p, action: "none", reason: `car in use (usage ${car.usage})` };
   if (p.attempts >= MAX_ATTEMPTS) return { parking: p, action: "none", reason: `gave up after ${MAX_ATTEMPTS} attempts` };
+  if (car.doorsClosed !== true) {
+    return { parking: p, action: "none", reason: car.doorsClosed === false ? "a door, trunk or hood is open" : "door state unknown" };
+  }
+  if (car.locked === null || car.locked === void 0) return { parking: p, action: "none", reason: "lock state unknown" };
+  if (car.locked === false) {
+    if (!lockBeforeSentry) return { parking: p, action: "none", reason: "waiting for car to be locked (automatic locking is off)" };
+    if (car.battery === null) return { parking: p, action: "none", reason: "battery unknown, automatic locking deferred" };
+    return { parking: p, action: "lock", reason: "lock before starting sentry" };
+  }
   p.attempts += 1;
   return { parking: p, action: "enable", reason: `attempt ${p.attempts}/${MAX_ATTEMPTS}` };
 }
@@ -741,17 +779,40 @@ async function checkCars(client, env, config, done) {
         return null;
       });
       if (remote !== null) await logResponseOnce("remoteState", remote, tag, vin, env);
-      const car = readCar(status, remote);
+      let car = readCar(status, remote);
       const key = `parking:${vin}`;
       const before = await env.STATE.get(key, { type: "json" });
-      const { parking, action, reason } = decide(car, before, config);
-      log(`${tag} ${describe(car, config.fences)} -> ${action}: ${reason}`);
+      let decision = decide(car, before, config);
+      log(`${tag} ${describe(car, config.fences)} -> ${decision.action}: ${decision.reason}`);
+      if (decision.action === "lock") {
+        if (config.dryRun) log(`${tag} DRY_RUN, lock and sentry commands not sent`);
+        else {
+          try {
+            await client.lockDoors(vin);
+            log(`${tag} lock command sent, waiting for confirmation`);
+            ({ car, decision } = await confirmLock(client, vin, before, config));
+            log(`${tag} ${describe(car, config.fences)} -> ${decision.action}: ${decision.reason}`);
+          } catch (err) {
+            if (err instanceof SessionLost) throw err;
+            log(`${tag} locking failed: ${err.message}`);
+            decision = { ...decision, action: "none" };
+          }
+        }
+      }
+      const { parking, action } = decision;
       if (action === "enable") {
         if (config.dryRun) log(`${tag} DRY_RUN, command not sent`);
         else {
           try {
             await client.startSentry(vin);
             log(`${tag} sentry start sent`);
+            try {
+              await new Promise((resolve) => setTimeout(resolve, 3e3));
+              const confirmed = await client.remoteState(vin);
+              log(`${tag} sentry verification: ${String(confirmed.vstdModeState) === "1" ? "on" : "activation not confirmed"}`);
+            } catch (err) {
+              log(`${tag} sentry verification failed: ${err.message}; will check next tick`);
+            }
           } catch (err) {
             if (err instanceof SessionLost) throw err;
             log(`${tag} sentry start failed: ${err.message}`);
@@ -768,6 +829,19 @@ async function checkCars(client, env, config, done) {
       log(`${tag} error: ${err.message}`);
     }
   }
+}
+async function confirmLock(client, vin, before, config) {
+  let car;
+  let decision;
+  for (let poll = 0; poll < 4; poll++) {
+    await new Promise((resolve) => setTimeout(resolve, 3e3));
+    const status = await client.status(vin);
+    const remote = await client.remoteState(vin);
+    car = readCar(status, remote);
+    decision = decide(car, before, config);
+    if (decision.action !== "lock") return { car, decision };
+  }
+  return { car, decision: { ...decision, action: "none", reason: "locking not confirmed; sentry deferred" } };
 }
 async function logResponseOnce(kind, response, tag, vin, env) {
   const key = `diagnostic:full-${kind}:${ABOUT.version}:${vin}`;
@@ -791,7 +865,8 @@ function describe(car, fences) {
     `usage=${car.usage ?? "?"}`,
     `battery=${car.battery ?? "?"}%`,
     `sentry=${car.sentry === null ? "?" : car.sentry ? "on" : "off"}`,
-    `parkingComfort=${car.parkingComfort === null ? "?" : car.parkingComfort ? "on" : "off"}`
+    `parkingComfort=${car.parkingComfort === null ? "?" : car.parkingComfort ? "on" : "off"}`,
+    `locked=${car.locked === null ? "?" : car.locked ? "yes" : "no"}`
   ];
   if (!car.position) parts.push("position=?");
   else if (!fences.length) parts.push("no geofences set");
@@ -810,7 +885,8 @@ function readSecrets(env) {
 function readConfig(env) {
   return {
     fences: parseGeofences(env.GEOFENCES),
-    dryRun: /^(true|1|yes)$/i.test(String(env.DRY_RUN ?? "").trim())
+    dryRun: /^(true|1|yes)$/i.test(String(env.DRY_RUN ?? "").trim()),
+    lockBeforeSentry: /^(true|1|yes)$/i.test(String(env.LOCK_BEFORE_SENTRY ?? "").trim())
   };
 }
 
