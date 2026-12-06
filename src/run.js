@@ -119,13 +119,13 @@ async function checkCars(client, env, config, done) {
     const tag = "car …" + vin.slice(-6);
     try {
       const status = await client.status(vin);
-      await logResponseOnce("status", status, tag, vin, env);
+      if (config.debug) await logResponseOnce("status", status, tag, vin, env);
       const remote = await client.remoteState(vin).catch((err) => {
         if (err instanceof SessionLost) throw err;
         log(`${tag} remote state: ${err.message}`);
         return null;
       });
-      if (remote !== null) await logResponseOnce("remoteState", remote, tag, vin, env);
+      if (config.debug && remote !== null) await logResponseOnce("remoteState", remote, tag, vin, env);
       let car = readCar(status, remote);
       const key = `parking:${vin}`;
       const before = await env.STATE.get(key, { type: "json" });
@@ -199,7 +199,7 @@ async function confirmLock(client, vin, before, config) {
   return { car, decision: { ...decision, action: "none", reason: "locking not confirmed; sentry deferred" } };
 }
 
-// Temporary diagnostic: capture each car's full responses once for this release.
+// Opt-in diagnostic (DEBUG): capture each car's full responses once for this release.
 // Numbered chunks keep large responses readable and reconstructable in Workers Logs.
 async function logResponseOnce(kind, response, tag, vin, env) {
   const key = `diagnostic:full-${kind}:${ABOUT.version}:${vin}`;
@@ -251,6 +251,7 @@ function readConfig(env) {
   return {
     fences: parseGeofences(env.GEOFENCES),
     dryRun: /^(true|1|yes)$/i.test(String(env.DRY_RUN ?? "").trim()),
+    debug: /^(true|1|yes)$/i.test(String(env.DEBUG ?? "").trim()),
     lockBeforeSentry: /^(true|1|yes)$/i.test(String(env.LOCK_BEFORE_SENTRY ?? "").trim()),
   };
 }

@@ -320,10 +320,45 @@ test("hours in Parking Comfort use no sentry attempts, then an off reading allow
   assert.equal(JSON.parse(state.m.get("parking:VIN0000000000ABC123")).attempts, 1);
 });
 
+test("debug is off by default: normal logs remain and diagnostic storage is untouched", async () => {
+  const state = kv();
+  const get = state.get.bind(state);
+  const reads = [];
+  state.get = async (key, options) => {
+    reads.push(key);
+    return get(key, options);
+  };
+  car.sentry = true;
+  car.extraStatus = { unknownCabinField: "private-status-example" };
+  car.extraRemote = { unknownMode: "private-remote-example" };
+  for (const DEBUG of [undefined, "false", "0", "no", "", false, "anything"]) {
+    await run(env(state, { DEBUG }));
+  }
+  assert.ok(logs.some((line) => /sentry=on .* -> none:/.test(line)));
+  assert.ok(!logs.some((line) => / (status|remoteState)\[|private-(status|remote)-example/.test(line)));
+  assert.ok(!state.puts.some((key) => key.startsWith("diagnostic:")));
+  assert.ok(!reads.some((key) => key.startsWith("diagnostic:")));
+  state.get = get;
+  logs = [];
+  await run(env(state, { DEBUG: "true" }));
+  assert.ok(logs.some((line) => line.includes("private-status-example")));
+  assert.ok(logs.some((line) => line.includes("private-remote-example")));
+});
+
+test("DEBUG accepts true, 1 or yes in any case", async () => {
+  car.sentry = true;
+  for (const DEBUG of ["true", " TRUE ", "1", "YeS", true]) {
+    logs = [];
+    await run(env(kv(), { DEBUG }));
+    assert.ok(logs.some((line) => / status\[/.test(line)));
+    assert.ok(logs.some((line) => / remoteState\[/.test(line)));
+  }
+});
+
 test("full status diagnostic preserves unknown fields and logs only once per car", async () => {
   const state = kv();
   car.extraStatus = { unknownCabinField: { example: "x".repeat(14000), mode: "camp" } };
-  await run(env(state));
+  await run(env(state, { DEBUG: "true" }));
   const parts = logs.filter((line) => / status\[\d+\/\d+\] /.test(line));
   assert.equal(parts.length, 3);
   const captured = JSON.parse(parts.map((line) => line.replace(/^.*? status\[\d+\/\d+\] /, "")).join(""));
@@ -331,7 +366,7 @@ test("full status diagnostic preserves unknown fields and logs only once per car
   assert.equal(captured.additionalVehicleStatus.electricVehicleStatus.chargeLevel, "80");
   assert.ok(!parts.join("").includes("BEARER"));
   logs = [];
-  await run(env(state));
+  await run(env(state, { DEBUG: "true" }));
   assert.ok(!logs.some((line) => / status\[/.test(line)));
 });
 
@@ -345,19 +380,19 @@ test("dry run reads but does not send or remember", async () => {
 test("remote-state diagnostic preserves mode fields and retries a failed read", async () => {
   const state = kv();
   car.remoteFails = true;
-  await run(env(state));
+  await run(env(state, { DEBUG: "true" }));
   assert.ok(!logs.some((line) => / remoteState\[/.test(line)));
   car.remoteFails = false;
   car.extraRemote = { campingModeState: "1", parkingComfortState: "0", unknownMode: "x".repeat(7000) };
   logs = [];
-  await run(env(state));
+  await run(env(state, { DEBUG: "true" }));
   const parts = logs.filter((line) => / remoteState\[\d+\/\d+\] /.test(line));
   assert.equal(parts.length, 2);
   const captured = JSON.parse(parts.map((line) => line.replace(/^.*? remoteState\[\d+\/\d+\] /, "")).join(""));
   assert.deepEqual(captured, { vstdModeState: "0", ...car.extraRemote });
   assert.ok(!logs.some((line) => / status\[/.test(line)));
   logs = [];
-  await run(env(state));
+  await run(env(state, { DEBUG: "true" }));
   assert.ok(!logs.some((line) => / remoteState\[/.test(line)));
 });
 

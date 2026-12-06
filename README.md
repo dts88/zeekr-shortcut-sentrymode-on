@@ -273,6 +273,14 @@ on. The log shows:
 
 Cloudflare dashboard → **Compute** → **Workers & Pages** → `zeekr-shortcut-sentrymode-on` → **Observability**.
 
+Normal logs include the car's summarized state, each decision and its reason, attempt resets,
+lock/sentry command results and verification, and errors. Full API responses are off by default.
+For troubleshooting, add a text variable named `DEBUG` with value `true` in the Worker's settings
+and deploy. This logs the full vehicle status and remote state once per car per version, in numbered
+chunks. These responses can include precise coordinates and the full VIN; check them before sharing.
+Remove `DEBUG` or set it to `false` and deploy when finished. Turning it on again in the same version
+does not repeat responses that were already captured.
+
 ### Change your places or password
 
 1. Cloudflare dashboard → **Compute** → **Workers & Pages** → `zeekr-shortcut-sentrymode-on` → **Settings**.
@@ -443,8 +451,9 @@ Share both with the second account; the program checks each one.
   there shows the changes first.
 - **Your fork on GitHub** is public, like this page, and contains only the program, none of your settings.
 - **Cloudflare's access to GitHub** covers only the repositories you chose in Step 2: your fork.
-- **The log** shows how far the car is from your places (by name), its battery level and so on, but never the email,
-  the password or the coordinates. Keep that in mind before sharing screenshots of it.
+- **The normal log** shows how far the car is from your places (by name), its battery level and so on, without
+  logging account settings or precise coordinates. Optional `DEBUG=true` also logs full API responses,
+  which can include precise coordinates, the full VIN and other vehicle details. Check logs before sharing them.
 - Give the second Zeekr account a password you don't use anywhere else.
 
 ---
