@@ -1,4 +1,4 @@
-// zeekr-sentry 0.4.10 — https://github.com/dts88/zeekr-shortcut-sentrymode-on (MIT) by dts88
+// zeekr-sentry 0.4.11 — https://github.com/dts88/zeekr-shortcut-sentrymode-on (MIT) by dts88
 // Turns Zeekr sentry mode on when the car is parked away from your places.
 // Single-file version: create a Worker in the Cloudflare dashboard and paste ALL of this file into its code
 // editor. Step by step: docs/setup-manual.md in the repository above.
@@ -12,7 +12,7 @@
 // src/about.js
 var ABOUT = {
   name: "zeekr-sentry",
-  version: "0.4.10",
+  version: "0.4.11",
   author: "dts88",
   repo: "https://github.com/dts88/zeekr-shortcut-sentrymode-on",
   license: "MIT",
@@ -637,14 +637,24 @@ function parseGeofences(text) {
     return { name, lat, lon, radius_m: radius };
   });
 }
+function rememberComfort(parking, comfort) {
+  if (!parking) return parking;
+  if (comfort === true && !parking.comfortWasOn) return { ...parking, comfortWasOn: true };
+  if (comfort === false && parking.comfortWasOn === true) {
+    const { comfortWasOn, ...rest } = parking;
+    return { ...rest, attempts: 0 };
+  }
+  return parking;
+}
 function decide(car, parking, { fences, lockBeforeSentry = false }) {
   if (car.gear === null) {
-    const seen = parking && car.sentry === true && !parking.seenOn ? { ...parking, seenOn: true } : parking;
+    const remembered = rememberComfort(parking, car.parkingComfort);
+    const seen = remembered && car.sentry === true && !remembered.seenOn ? { ...remembered, seenOn: true } : remembered;
     return { parking: seen, action: "none", reason: "gear unknown" };
   }
   if (car.gear !== "P") return { parking: null, action: "none", reason: `not parked (gear ${car.gear})` };
   const moved = parking?.position && car.position && distanceM(parking.position, car.position) > NEW_PARKING_M;
-  const p = !parking || moved ? { position: car.position, attempts: 0, seenOn: false } : { ...parking };
+  const p = rememberComfort(!parking || moved ? { position: car.position, attempts: 0, seenOn: false } : { ...parking }, car.parkingComfort);
   if (!p.position && car.position) p.position = car.position;
   if (car.sentry === true) {
     p.seenOn = true;
@@ -783,6 +793,9 @@ async function checkCars(client, env, config, done) {
       const key = `parking:${vin}`;
       const before = await env.STATE.get(key, { type: "json" });
       let decision = decide(car, before, config);
+      if (before?.comfortWasOn === true && decision.parking && !decision.parking.comfortWasOn && car.parkingComfort === false) {
+        log(`${tag} Parking Comfort/Camp Mode ended, sentry attempt counter reset`);
+      }
       log(`${tag} ${describe(car, config.fences)} -> ${decision.action}: ${decision.reason}`);
       if (decision.action === "lock") {
         if (config.dryRun) log(`${tag} DRY_RUN, lock and sentry commands not sent`);

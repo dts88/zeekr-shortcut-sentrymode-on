@@ -58,6 +58,11 @@ usage mode 4 or 13, without using up its tries. On the tested car, remote-state 
 is 2 while Parking Comfort/Camp Mode is on and 1 while off. Missing or unrecognized values also
 pause attempts. These readings do not establish whether the cabin is occupied. It never turns sentry mode off.
 
+After an observed Parking Comfort/Camp Mode session changes from confirmed on to confirmed off,
+the sentry attempt count resets to zero. Unknown readings in between preserve the last confirmed on,
+and repeated off readings do not reset it again. Sentry that was already seen on and then turned off
+during this parking is still respected.
+
 **Optional locking before sentry**
 
 `LOCK_BEFORE_SENTRY` defaults to off. To opt in, add a text variable named `LOCK_BEFORE_SENTRY`
@@ -380,7 +385,7 @@ Look at the reason after `-> none:` in the log:
 | `inside geofence "…"` | the car is within one of your places |
 | `battery 15% below 20%` | battery is below 20%, so sentry mode stays off to protect it |
 | `sentry turned off during this parking, respecting it` | sentry mode was on during this parking and was turned off, so it stays off |
-| `gave up after 6 attempts` | 6 tries during this parking (one every 5 minutes) did not turn it on; the count starts again at the next parking |
+| `gave up after 6 attempts` | 6 tries did not turn it on; the count starts again at the next parking or after a confirmed Parking Comfort/Camp Mode on-to-off transition |
 | `not parked (gear 3)` | the car is not in P (3 is the number the car reports for its gear) |
 | `gear unknown` | Zeekr did not report the car's gear; the parking is kept as it was |
 | `Parking Comfort/Camp Mode is on` | waits for the mode to be switched off, without using a try |

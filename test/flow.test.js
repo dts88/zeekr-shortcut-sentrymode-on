@@ -209,6 +209,29 @@ test("at home nothing is sent", async () => {
   assert.equal(sent(), 0);
 });
 
+test("a persisted exhausted counter recovers after comfort on, unknown, then off", async () => {
+  const state = kv();
+  refused = true;
+  for (let tick = 0; tick < 6; tick++) await run(env(state));
+  const key = "parking:VIN0000000000ABC123";
+  assert.equal(JSON.parse(state.m.get(key)).attempts, 6);
+  car.extraRemote = { parkingComfortState: "2" };
+  await run(env(state));
+  assert.equal(JSON.parse(state.m.get(key)).comfortWasOn, true);
+  car.extraRemote = { parkingComfortState: null };
+  await run(env(state));
+  assert.equal(JSON.parse(state.m.get(key)).attempts, 6);
+  assert.equal(sent(), 6);
+  refused = false;
+  car.extraRemote = { parkingComfortState: "1" };
+  await run(env(state));
+  assert.equal(sent(), 7);
+  assert.equal(JSON.parse(state.m.get(key)).attempts, 1);
+  assert.ok(logs.some((l) => /Parking Comfort\/Camp Mode ended, sentry attempt counter reset/.test(l)));
+  await run(env(state));
+  assert.equal(JSON.parse(state.m.get(key)).attempts, 2);
+});
+
 test("automatic locking is off by default, and an unlocked car uses no attempt", async () => {
   const state = kv();
   car.locked = false;

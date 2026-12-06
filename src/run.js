@@ -131,6 +131,9 @@ async function checkCars(client, env, config, done) {
       const before = await env.STATE.get(key, { type: "json" });
       let decision = decide(car, before, config);
 
+      if (before?.comfortWasOn === true && decision.parking && !decision.parking.comfortWasOn && car.parkingComfort === false) {
+        log(`${tag} Parking Comfort/Camp Mode ended, sentry attempt counter reset`);
+      }
       log(`${tag} ${describe(car, config.fences)} -> ${decision.action}: ${decision.reason}`);
       if (decision.action === "lock") {
         if (config.dryRun) log(`${tag} DRY_RUN, lock and sentry commands not sent`);

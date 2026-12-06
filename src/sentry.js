@@ -1,8 +1,8 @@
 // Sentry decision: one pure function from (car reading, remembered parking, config) to an action.
 //
 // A "parking" starts when the car is first seen parked (in P), and ends when it is seen in another
-// gear or found more than NEW_PARKING_M from where the parking started; a reading without a gear
-// changes nothing. Within one parking:
+// gear or found more than NEW_PARKING_M from where the parking started. A reading without a gear
+// keeps the parking while still remembering confirmed comfort and sentry states. Within one parking:
 //   - inside a geofence            -> leave sentry alone
 //   - Parking Comfort/Camp Mode on or unknown -> wait without using an attempt
 //   - sentry seen on at any point  -> done; if it later goes off (owner or car turned it off), respect that
@@ -114,17 +114,30 @@ export function parseGeofences(text) {
   });
 }
 
+// Keep the last confirmed "on" through unknown readings. Clear it on confirmed "off"
+// so one comfort session resets the allowance exactly once, without clearing seenOn.
+function rememberComfort(parking, comfort) {
+  if (!parking) return parking;
+  if (comfort === true && !parking.comfortWasOn) return { ...parking, comfortWasOn: true };
+  if (comfort === false && parking.comfortWasOn === true) {
+    const { comfortWasOn, ...rest } = parking;
+    return { ...rest, attempts: 0 };
+  }
+  return parking;
+}
+
 // Returns { parking, action: "lock" | "enable" | "none", reason }. A lock uses no sentry attempt.
 export function decide(car, parking, { fences, lockBeforeSentry = false }) {
   if (car.gear === null) {
+    const remembered = rememberComfort(parking, car.parkingComfort);
     // Still note sentry seen on, so the owner's later "off" is respected.
-    const seen = parking && car.sentry === true && !parking.seenOn ? { ...parking, seenOn: true } : parking;
+    const seen = remembered && car.sentry === true && !remembered.seenOn ? { ...remembered, seenOn: true } : remembered;
     return { parking: seen, action: "none", reason: "gear unknown" };
   }
   if (car.gear !== "P") return { parking: null, action: "none", reason: `not parked (gear ${car.gear})` };
 
   const moved = parking?.position && car.position && distanceM(parking.position, car.position) > NEW_PARKING_M;
-  const p = !parking || moved ? { position: car.position, attempts: 0, seenOn: false } : { ...parking };
+  const p = rememberComfort(!parking || moved ? { position: car.position, attempts: 0, seenOn: false } : { ...parking }, car.parkingComfort);
   if (!p.position && car.position) p.position = car.position;
 
   if (car.sentry === true) {

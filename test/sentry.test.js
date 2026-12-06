@@ -71,7 +71,7 @@ test("Parking Comfort is read from its verified enum, with unknown values kept u
   }
 });
 
-test("Parking Comfort and unknown comfort state preserve the attempt allowance", () => {
+test("Parking Comfort and unknown readings pause the allowance until confirmed off resets it", () => {
   let parking = { position: away, attempts: 3, seenOn: false };
   for (const parkingComfort of [true, null, undefined]) {
     const r = decide(car({ parkingComfort, usage: "1" }), parking, cfg);
@@ -82,7 +82,52 @@ test("Parking Comfort and unknown comfort state preserve the attempt allowance",
   }
   const ready = decide(car({ parkingComfort: false, usage: "1" }), parking, cfg);
   assert.equal(ready.action, "enable");
-  assert.equal(ready.parking.attempts, 4);
+  assert.equal(ready.parking.attempts, 1);
+});
+
+test("an exhausted allowance resets once per confirmed comfort session", () => {
+  let parking = { position: away, attempts: 6, seenOn: false };
+  assert.equal(decide(car(), parking, cfg).action, "none"); // legacy state, no observed on
+  parking = decide(car({ parkingComfort: true }), parking, cfg).parking;
+  assert.equal(parking.attempts, 6);
+  assert.equal(parking.comfortWasOn, true);
+  parking = decide(car({ parkingComfort: null }), parking, cfg).parking;
+  assert.equal(parking.comfortWasOn, true);
+  let result = decide(car(), parking, cfg);
+  assert.equal(result.action, "enable");
+  assert.equal(result.parking.attempts, 1);
+  assert.equal(result.parking.comfortWasOn, undefined);
+  result = decide(car(), result.parking, cfg);
+  assert.equal(result.parking.attempts, 2);
+  parking = decide(car({ parkingComfort: true }), result.parking, cfg).parking;
+  assert.equal(decide(car(), parking, cfg).parking.attempts, 1);
+});
+
+test("unknown without an observed on never resets attempts", () => {
+  const parking = { position: away, attempts: 3, seenOn: false };
+  const paused = decide(car({ parkingComfort: null }), parking, cfg);
+  assert.equal(decide(car(), paused.parking, cfg).parking.attempts, 4);
+});
+
+test("comfort changes are remembered even while gear is unknown", () => {
+  const parking = { position: away, attempts: 6, seenOn: false };
+  const on = decide(car({ gear: null, parkingComfort: true }), parking, cfg);
+  assert.equal(on.action, "none");
+  const off = decide(car({ gear: null, parkingComfort: false }), on.parking, cfg);
+  assert.equal(off.action, "none");
+  assert.equal(off.parking.attempts, 0);
+  assert.equal(decide(car(), off.parking, cfg).parking.attempts, 1);
+  assert.deepEqual(parking, { position: away, attempts: 6, seenOn: false });
+});
+
+test("a comfort cycle resets attempts while preserving the owner's manual-off decision", () => {
+  const parking = { position: away, attempts: 6, seenOn: true };
+  const on = decide(car({ parkingComfort: true }), parking, cfg);
+  const off = decide(car(), on.parking, cfg);
+  assert.equal(off.parking.attempts, 0);
+  assert.equal(off.parking.seenOn, true);
+  assert.equal(off.action, "none");
+  assert.match(off.reason, /respecting/);
 });
 
 test("door and lock readings require all explicit values for confirmation", () => {
