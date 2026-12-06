@@ -122,7 +122,7 @@ function fakeApi(url, init) {
   }
   if (p.endsWith("/getVehicleState")) {
     if (car.remoteFails) return new Response(JSON.stringify({ success: false, code: "500", msg: "busy" }));
-    return ok({ vstdModeState: car.sentry ? "1" : "0", ...car.extraRemote });
+    return ok({ vstdModeState: car.sentry ? "1" : "0", parkingComfortState: "1", ...car.extraRemote });
   }
   if (p.endsWith("/remoteControl/control")) {
     if (lostAtCommand) {
@@ -174,6 +174,25 @@ test("at home nothing is sent", async () => {
   car = { engine: "engine-off", lat: 1.3005, lon: 103.8, sentry: false };
   await run(env(kv()));
   assert.equal(sent(), 0);
+});
+
+test("hours in Parking Comfort use no sentry attempts, then an off reading allows a start", async () => {
+  const state = kv();
+  car.extraRemote = { parkingComfortState: "2" };
+  // Keep usage at the otherwise eligible value 1 to exercise the comfort guard itself.
+  for (let tick = 0; tick < 24; tick++) await run(env(state));
+  assert.equal(sent(), 0);
+  assert.equal(JSON.parse(state.m.get("parking:VIN0000000000ABC123")).attempts, 0);
+  assert.ok(logs.some((line) => /-> none: Parking Comfort\/Camp Mode is on$/.test(line)));
+  for (const value of [null, "0"]) {
+    car.extraRemote = { parkingComfortState: value };
+    await run(env(state));
+    assert.equal(sent(), 0);
+  }
+  car.extraRemote = { parkingComfortState: "1" };
+  await run(env(state));
+  assert.equal(sent(), 1);
+  assert.equal(JSON.parse(state.m.get("parking:VIN0000000000ABC123")).attempts, 1);
 });
 
 test("full status diagnostic preserves unknown fields and logs only once per car", async () => {

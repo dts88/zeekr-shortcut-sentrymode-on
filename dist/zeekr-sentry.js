@@ -1,4 +1,4 @@
-// zeekr-sentry 0.4.8 — https://github.com/dts88/zeekr-shortcut-sentrymode-on (MIT) by dts88
+// zeekr-sentry 0.4.9 — https://github.com/dts88/zeekr-shortcut-sentrymode-on (MIT) by dts88
 // Turns Zeekr sentry mode on when the car is parked away from your places.
 // Single-file version: create a Worker in the Cloudflare dashboard and paste ALL of this file into its code
 // editor. Step by step: docs/setup-manual.md in the repository above.
@@ -12,7 +12,7 @@
 // src/about.js
 var ABOUT = {
   name: "zeekr-sentry",
-  version: "0.4.8",
+  version: "0.4.9",
   author: "dts88",
   repo: "https://github.com/dts88/zeekr-shortcut-sentrymode-on",
   license: "MIT",
@@ -564,6 +564,7 @@ function readCar(status, remoteState) {
   const lat = num(basic.position?.latitude);
   const lon = num(basic.position?.longitude);
   const sentry = remoteState?.vstdModeState;
+  const comfort = remoteState?.parkingComfortState;
   const gear = num(extra.drivingBehaviourStatus?.gearAutoStatus);
   const speed = num(basic.speed);
   const usage = basic.usageMode;
@@ -573,7 +574,9 @@ function readCar(status, remoteState) {
     usage: usage === void 0 || usage === null || usage === "" ? null : String(usage),
     position: lat !== null && lon !== null && !(lat === 0 && lon === 0) ? { lat, lon } : null,
     battery: num(extra.electricVehicleStatus?.chargeLevel),
-    sentry: sentry === void 0 || sentry === null ? null : ["1", "true"].includes(String(sentry).toLowerCase())
+    sentry: sentry === void 0 || sentry === null ? null : ["1", "true"].includes(String(sentry).toLowerCase()),
+    // Verified on this car: 2 while Parking Comfort/Camp Mode is on, 1 while off.
+    parkingComfort: String(comfort) === "2" ? true : String(comfort) === "1" ? false : null
   };
 }
 function distanceM(a, b) {
@@ -620,6 +623,9 @@ function decide(car, parking, { fences }) {
   }
   if (p.seenOn) return { parking: p, action: "none", reason: "sentry turned off during this parking, respecting it" };
   if (car.sentry === null) return { parking: p, action: "none", reason: "sentry state unknown" };
+  if (car.parkingComfort !== false) {
+    return { parking: p, action: "none", reason: car.parkingComfort === true ? "Parking Comfort/Camp Mode is on" : "Parking Comfort state unknown" };
+  }
   if (fences.length) {
     if (!car.position) return { parking: p, action: "none", reason: "no position, cannot check geofence" };
     const fence = insideFence(car.position, fences);
@@ -784,7 +790,8 @@ function describe(car, fences) {
     `speed=${car.speed ?? "?"}km/h`,
     `usage=${car.usage ?? "?"}`,
     `battery=${car.battery ?? "?"}%`,
-    `sentry=${car.sentry === null ? "?" : car.sentry ? "on" : "off"}`
+    `sentry=${car.sentry === null ? "?" : car.sentry ? "on" : "off"}`,
+    `parkingComfort=${car.parkingComfort === null ? "?" : car.parkingComfort ? "on" : "off"}`
   ];
   if (!car.position) parts.push("position=?");
   else if (!fences.length) parts.push("no geofences set");

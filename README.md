@@ -47,12 +47,14 @@ Every 5 minutes the program checks your car:
 |---|---|
 | being driven | does nothing |
 | parked within one of your places (for example at home) | does nothing |
+| Parking Comfort/Camp Mode is on, or its state is unknown | waits without using a sentry-start attempt |
 | parked elsewhere, battery at least 20%, sentry mode off | **turns sentry mode on**, trying up to 6 times per parking (once every 5 minutes) |
 | parked, and sentry mode was on during this parking but has been turned off (by you or by the car) | leaves it off |
 
-Parked means in P. While the car is still switched on (for example with you in it) it does not take
-the command, so the program waits until the car is switched off, without using up its tries. It never turns sentry
-mode off.
+Parked means in P. The program waits while Parking Comfort/Camp Mode is on, or while the car reports
+usage mode 4 or 13, without using up its tries. On the tested car, remote-state `parkingComfortState`
+is 2 while Parking Comfort/Camp Mode is on and 1 while off. Missing or unrecognized values also
+pause attempts. These readings do not establish whether the cabin is occupied. It never turns sentry mode off.
 
 ---
 
@@ -366,7 +368,9 @@ Look at the reason after `-> none:` in the log:
 | `gave up after 6 attempts` | 6 tries during this parking (one every 5 minutes) did not turn it on; the count starts again at the next parking |
 | `not parked (gear 3)` | the car is not in P (3 is the number the car reports for its gear) |
 | `gear unknown` | Zeekr did not report the car's gear; the parking is kept as it was |
-| `car in use (usage 13)` | the car is parked but still switched on (someone is in it); it tries once the car is switched off |
+| `Parking Comfort/Camp Mode is on` | waits for the mode to be switched off, without using a try |
+| `Parking Comfort state unknown` | waits for a recognized Parking Comfort reading, without using a try |
+| `car in use (usage 13)` | the car reports an active power state; attempts wait until that changes |
 
 ### Other log messages
 

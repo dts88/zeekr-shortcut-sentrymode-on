@@ -182,6 +182,7 @@ function describe(car, fences) {
     `usage=${car.usage ?? "?"}`,
     `battery=${car.battery ?? "?"}%`,
     `sentry=${car.sentry === null ? "?" : car.sentry ? "on" : "off"}`,
+    `parkingComfort=${car.parkingComfort === null ? "?" : car.parkingComfort ? "on" : "off"}`,
   ];
   if (!car.position) parts.push("position=?");
   else if (!fences.length) parts.push("no geofences set");

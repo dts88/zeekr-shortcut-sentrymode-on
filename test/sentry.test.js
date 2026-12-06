@@ -5,7 +5,7 @@ import { MAX_ATTEMPTS, decide, distanceM, parseGeofences, readCar } from "../src
 const HOME = { name: "Home", lat: 1.3, lon: 103.8, radius_m: 200 };
 const cfg = { fences: [HOME] };
 const away = { lat: 1.35, lon: 103.85 };
-const car = (o = {}) => ({ gear: "P", speed: 0, position: away, battery: 80, sentry: false, ...o });
+const car = (o = {}) => ({ gear: "P", speed: 0, position: away, battery: 80, sentry: false, parkingComfort: false, ...o });
 const status = (basic, running) => ({
   basicVehicleStatus: { position: { latitude: "1.35", longitude: "103.85" }, ...basic },
   additionalVehicleStatus: { drivingBehaviourStatus: running, electricVehicleStatus: { chargeLevel: "76" } },
@@ -14,7 +14,7 @@ const status = (basic, running) => ({
 test("readCar maps the API fields", () => {
   // drivingBehaviourStatus as the car reports it when parked.
   const c = readCar(status({ speed: "0.0" }, { transimissionGearPostion: "", gearAutoStatus: "0", gearManualStatus: "" }), { vstdModeState: "0" });
-  assert.deepEqual(c, { gear: "P", speed: 0, usage: null, position: away, battery: 76, sentry: false });
+  assert.deepEqual(c, { gear: "P", speed: 0, usage: null, position: away, battery: 76, sentry: false, parkingComfort: null });
   assert.equal(readCar(status({ usageMode: 1 }, {}), null).usage, "1");
   const unknown = readCar({ basicVehicleStatus: { position: { latitude: "0", longitude: "0" } } }, null);
   assert.equal(unknown.gear, null);
@@ -24,7 +24,7 @@ test("readCar maps the API fields", () => {
 });
 
 test("parked means in P; neither a stray speed nor the (lagging) engine status counts", () => {
-  const outcome = (basic, running) => decide({ ...readCar(status(basic, running), { vstdModeState: "0" }), position: away }, null, cfg);
+  const outcome = (basic, running) => decide({ ...readCar(status(basic, running), { vstdModeState: "0", parkingComfortState: "1" }), position: away }, null, cfg);
   assert.equal(outcome({ engineStatus: "engine-running", speed: "0" }, { gearAutoStatus: "0" }).action, "enable");
   assert.equal(outcome({ speed: "0" }, { gearAutoStatus: 0 }).action, "enable");
   // Seen on a car charging at home: in P, reporting 7 km/h.
@@ -55,6 +55,26 @@ test("parked away from fences, sentry off -> enable", () => {
   const r = decide(car(), null, cfg);
   assert.equal(r.action, "enable");
   assert.deepEqual(r.parking, { position: away, attempts: 1, seenOn: false });
+});
+
+test("Parking Comfort is read from its verified enum, with unknown values kept unknown", () => {
+  for (const [value, expected] of [["1", false], [1, false], ["2", true], [2, true], ["0", null], [null, null], [undefined, null], ["", null]]) {
+    assert.equal(readCar({}, { parkingComfortState: value }).parkingComfort, expected);
+  }
+});
+
+test("Parking Comfort and unknown comfort state preserve the attempt allowance", () => {
+  let parking = { position: away, attempts: 3, seenOn: false };
+  for (const parkingComfort of [true, null, undefined]) {
+    const r = decide(car({ parkingComfort, usage: "1" }), parking, cfg);
+    assert.equal(r.action, "none");
+    assert.equal(r.parking.attempts, 3);
+    assert.match(r.reason, /Parking Comfort/);
+    parking = r.parking;
+  }
+  const ready = decide(car({ parkingComfort: false, usage: "1" }), parking, cfg);
+  assert.equal(ready.action, "enable");
+  assert.equal(ready.parking.attempts, 4);
 });
 
 test("inside geofence -> leave alone, no attempt used", () => {
