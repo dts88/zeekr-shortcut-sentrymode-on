@@ -119,12 +119,13 @@ async function checkCars(client, env, config, done) {
     const tag = "car …" + vin.slice(-6);
     try {
       const status = await client.status(vin);
-      await logStatusOnce(status, tag, vin, env);
+      await logResponseOnce("status", status, tag, vin, env);
       const remote = await client.remoteState(vin).catch((err) => {
         if (err instanceof SessionLost) throw err;
         log(`${tag} remote state: ${err.message}`);
         return null;
       });
+      if (remote !== null) await logResponseOnce("remoteState", remote, tag, vin, env);
       const car = readCar(status, remote);
       const key = `parking:${vin}`;
       const before = await env.STATE.get(key, { type: "json" });
@@ -156,21 +157,21 @@ async function checkCars(client, env, config, done) {
   }
 }
 
-// Temporary diagnostic: capture each car's full status once for this release.
+// Temporary diagnostic: capture each car's full responses once for this release.
 // Numbered chunks keep large responses readable and reconstructable in Workers Logs.
-async function logStatusOnce(status, tag, vin, env) {
-  const key = `diagnostic:full-status:${ABOUT.version}:${vin}`;
+async function logResponseOnce(kind, response, tag, vin, env) {
+  const key = `diagnostic:full-${kind}:${ABOUT.version}:${vin}`;
   try {
     if (await env.STATE.get(key)) return;
-    const json = JSON.stringify(status);
+    const json = JSON.stringify(response);
     const size = 6000;
     const total = Math.max(1, Math.ceil(json.length / size));
     for (let part = 0; part < total; part++) {
-      log(`${tag} status[${part + 1}/${total}] ${json.slice(part * size, (part + 1) * size)}`);
+      log(`${tag} ${kind}[${part + 1}/${total}] ${json.slice(part * size, (part + 1) * size)}`);
     }
     await env.STATE.put(key, "logged");
   } catch (err) {
-    log(`${tag} status diagnostic failed: ${err.message}`);
+    log(`${tag} ${kind} diagnostic failed: ${err.message}`);
   }
 }
 

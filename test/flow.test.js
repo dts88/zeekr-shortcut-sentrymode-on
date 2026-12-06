@@ -120,7 +120,10 @@ function fakeApi(url, init) {
       ...car.extraStatus,
     });
   }
-  if (p.endsWith("/getVehicleState")) return ok({ vstdModeState: car.sentry ? "1" : "0" });
+  if (p.endsWith("/getVehicleState")) {
+    if (car.remoteFails) return new Response(JSON.stringify({ success: false, code: "500", msg: "busy" }));
+    return ok({ vstdModeState: car.sentry ? "1" : "0", ...car.extraRemote });
+  }
   if (p.endsWith("/remoteControl/control")) {
     if (lostAtCommand) {
       lostAtCommand = false;
@@ -193,6 +196,25 @@ test("dry run reads but does not send or remember", async () => {
   await run(env(state, { DRY_RUN: "true" }));
   assert.equal(sent(), 0);
   assert.equal(state.m.has("parking:VIN0000000000ABC123"), false);
+});
+
+test("remote-state diagnostic preserves mode fields and retries a failed read", async () => {
+  const state = kv();
+  car.remoteFails = true;
+  await run(env(state));
+  assert.ok(!logs.some((line) => / remoteState\[/.test(line)));
+  car.remoteFails = false;
+  car.extraRemote = { campingModeState: "1", parkingComfortState: "0", unknownMode: "x".repeat(7000) };
+  logs = [];
+  await run(env(state));
+  const parts = logs.filter((line) => / remoteState\[\d+\/\d+\] /.test(line));
+  assert.equal(parts.length, 2);
+  const captured = JSON.parse(parts.map((line) => line.replace(/^.*? remoteState\[\d+\/\d+\] /, "")).join(""));
+  assert.deepEqual(captured, { vstdModeState: "0", ...car.extraRemote });
+  assert.ok(!logs.some((line) => / status\[/.test(line)));
+  logs = [];
+  await run(env(state));
+  assert.ok(!logs.some((line) => / remoteState\[/.test(line)));
 });
 
 for (const [why, said] of [
