@@ -77,6 +77,13 @@ function fakeApi(url, init) {
   }
   const ok = (data) => new Response(JSON.stringify({ success: true, code: "000000", data }));
   const gateway = GATEWAYS[u.host];
+  if (gateway || u.host === "uc.test" || u.host === "app.test") {
+    // Reproduce the gateway rejection diagnosed in Fryyyyy/zeekr_ev_api#48.
+    if (headers.get("device-name") === "sdk_gphone64_x86_64" ||
+        headers.get("user-agent")?.includes("Device/GoogleAppName/com.zeekr.globalAppVersion/1.4.1")) {
+      return new Response(JSON.stringify({ success: false, code: 1001 }));
+    }
+  }
   if (gateway && headers.get("x-hmac-access-key") !== gateway.key) {
     return new Response(JSON.stringify({ success: false, code: "0001", msg: "Invalid access key" }));
   }
