@@ -212,12 +212,12 @@ viewed again, not even by you; you can still replace it (see
 
    ![The Observability tab: the program's lines start with the version](docs/images/logs.jpg)
 
-A new schedule can take up to 15 minutes to start. The first run looks like this (`[v0.4.4]` is the program's version):
+A new schedule can take up to 15 minutes to start. The first run looks like this (`[v0.4.5]` is the program's version):
 
 ```
-[v0.4.4] logging in · zeekr-sentry 0.4.4 · https://github.com/dts88/zeekr-shortcut-sentrymode-on · based on Fryyyyy/zeekr_ev_api (MIT)
-[v0.4.4] logged in (SG account, region SEA), 1 car(s)
-[v0.4.4] car …123456 gear=P speed=0km/h usage=1 battery=80% sentry=off 120 m from "Home" -> none: inside geofence "Home"
+[v0.4.5] logging in · zeekr-sentry 0.4.5 · https://github.com/dts88/zeekr-shortcut-sentrymode-on · based on Fryyyyy/zeekr_ev_api (MIT)
+[v0.4.5] logged in (SG account, region SEA), 1 car(s)
+[v0.4.5] car …123456 gear=P speed=0km/h usage=1 battery=80% sentry=off 120 m from "Home" -> none: inside geofence "Home"
 ```
 
 The last line is the result of each check:
@@ -239,8 +239,8 @@ Park somewhere outside your places and put the car in P. Within 10 minutes, open
 on. The log shows:
 
 ```
-[v0.4.4] car …123456 gear=P speed=0km/h usage=1 battery=80% sentry=off 2400 m from "Home" -> enable: attempt 1/6
-[v0.4.4] car …123456 sentry start sent
+[v0.4.5] car …123456 gear=P speed=0km/h usage=1 battery=80% sentry=off 2400 m from "Home" -> enable: attempt 1/6
+[v0.4.5] car …123456 sentry start sent
 ```
 
 ---
@@ -374,6 +374,7 @@ Look at the reason after `-> none:` in the log:
 |---|---|
 | `signed out: the account logged in elsewhere …, logging in again` | the second account was used somewhere else (the Zeekr app, or another copy of this program), so the program signs in again. If this happens often, check that nothing else uses the second account |
 | `version … is available …` | a newer version is out: see [Upgrade to a new version](#upgrade-to-a-new-version) |
+| `user check failed {"code":1001}` | Zeekr's sign-in server turned the program away. Versions before 0.4.5 get this since December 2026, with the right password too: see [Upgrade to a new version](#upgrade-to-a-new-version) |
 | `token expired, logging in again` | the sign-in expired and the program signs in again. Occasional ones are normal |
 | `missing: …` | a setting is missing; add it as in [Step 4](#step-4-add-your-three-settings) |
 | `geofence 2 should look like …` | the 2nd place is not written correctly |

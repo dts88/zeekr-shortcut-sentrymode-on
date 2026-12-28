@@ -43,6 +43,11 @@ European user extracts their own (wysie/zeekr_key_extractor `--region EU`; `PROD
 only at runtime from the European app 3.x, see borconi/openzeekr). Only Singapore (SEA) is tested on a real car;
 the European path follows zeekr_ev_api and openzeekr, whose author verified it on a European car.
 
+`checkUserV2` answering `{"success":false,"code":1001}` means the gateway refuses the `device-name` or `user-agent`
+in `GATEWAY_HEADERS`, not the keys or the account (December 2026,
+[zeekr_ev_api#48](https://github.com/Fryyyyy/zeekr_ev_api/issues/48)). The region list still answers then. If it
+comes back, look at zeekr_ev_api first.
+
 ## Commands
 
 ```bash

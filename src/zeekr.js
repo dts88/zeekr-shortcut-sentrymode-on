@@ -1,8 +1,5 @@
 // Minimal Zeekr overseas API client: login, vehicle list, status, sentry mode.
-// Endpoints and login sequence follow Fryyyyy/zeekr_ev_api (MIT) v0.1.15.
-// Gateway headers include the December 2026 login fix by solderer-de, based on DonnySus's
-// diagnosis: https://github.com/Fryyyyy/zeekr_ev_api/issues/48
-// Fix: https://github.com/Fryyyyy/zeekr_ev_api/pull/49
+// Endpoints, headers and login sequence follow Fryyyyy/zeekr_ev_api (MIT) v0.1.17.
 
 import { appSignature, encryptPassword, encryptVin, gatewayHeaders } from "./crypto.js";
 
@@ -49,6 +46,9 @@ const PROJECT_IDS = { LA: "ZEEKR_LA", EU: "ZEEKR_EU" };
 const CLIENT_ID = "1JwLroFkFFIpgFGdTRrm4_nzkkwDkfHj7RxJQb7J8tc";
 
 // Sent as-is to every gateway, with the family's country and registcountry added.
+// Since December 2026 checkUserV2 answers code 1001 to the device-name and user-agent used before
+// (sdk_gphone64_x86_64, com.zeekr.global 1.4.1); either one is enough. These two values are
+// zeekr_ev_api's: found by DonnySus (Fryyyyy/zeekr_ev_api#48), fixed by solderer-de (#49).
 const GATEWAY_HEADERS = {
   "accept-language": "en-AU",
   "app-authorization": "1003",
