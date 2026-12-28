@@ -22,6 +22,7 @@ changing `src/` (`npm run build`); `npm test` fails while it is stale.
 | `ZEEKR_PASSWORD` | its password |
 | `GEOFENCES` | up to 10 places, separated by `;` or new lines, each `name, latitude, longitude, radius in metres` (radius optional, default 600). Full-width input from a Chinese or Japanese keyboard (`，；．－`, digits, `、。`) is read as ASCII. Required; `none` for no places |
 | `DRY_RUN` | optional, `true` = log the decision, never send the command |
+| `DEBUG` | optional, off by default; `true`, `1` or `yes` (case-insensitive) logs full status and remote-state responses once per car per version. Can include coordinates and full VIN; disable after troubleshooting. When off, no diagnostic KV reads or writes occur |
 | `HMAC_ACCESS_KEY`, `HMAC_SECRET_KEY`, `PASSWORD_PUBLIC_KEY`, `PROD_SECRET`, `VIN_KEY`, `VIN_IV` | optional, override the app constants in `src/app-constants.js` (EM). A European account needs all six from the European app |
 
 After the first deploy of an imported fork, the user adds the three settings of `.dev.vars.example` in the Worker's

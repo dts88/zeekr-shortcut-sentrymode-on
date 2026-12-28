@@ -5,16 +5,24 @@ import { MAX_ATTEMPTS, decide, distanceM, parseGeofences, readCar } from "../src
 const HOME = { name: "Home", lat: 1.3, lon: 103.8, radius_m: 200 };
 const cfg = { fences: [HOME] };
 const away = { lat: 1.35, lon: 103.85 };
-const car = (o = {}) => ({ gear: "P", speed: 0, position: away, battery: 80, sentry: false, ...o });
+const car = (o = {}) => ({ gear: "P", speed: 0, position: away, battery: 80, sentry: false, parkingComfort: false, locked: true, doorsClosed: true, ...o });
 const status = (basic, running) => ({
   basicVehicleStatus: { position: { latitude: "1.35", longitude: "103.85" }, ...basic },
-  additionalVehicleStatus: { drivingBehaviourStatus: running, electricVehicleStatus: { chargeLevel: "76" } },
+  additionalVehicleStatus: {
+    drivingBehaviourStatus: running, electricVehicleStatus: { chargeLevel: "76" },
+    drivingSafetyStatus: {
+      centralLockingStatus: "1", doorLockStatusDriver: "1", doorLockStatusPassenger: "1",
+      doorLockStatusDriverRear: "1", doorLockStatusPassengerRear: "1",
+      doorOpenStatusDriver: "0", doorOpenStatusPassenger: "0", doorOpenStatusDriverRear: "0",
+      doorOpenStatusPassengerRear: "0", trunkOpenStatus: "0", engineHoodOpenStatus: "0",
+    },
+  },
 });
 
 test("readCar maps the API fields", () => {
   // drivingBehaviourStatus as the car reports it when parked.
   const c = readCar(status({ speed: "0.0" }, { transimissionGearPostion: "", gearAutoStatus: "0", gearManualStatus: "" }), { vstdModeState: "0" });
-  assert.deepEqual(c, { gear: "P", speed: 0, usage: null, position: away, battery: 76, sentry: false });
+  assert.deepEqual(c, { gear: "P", speed: 0, usage: null, position: away, battery: 76, sentry: false, parkingComfort: null, locked: true, doorsClosed: true });
   assert.equal(readCar(status({ usageMode: 1 }, {}), null).usage, "1");
   const unknown = readCar({ basicVehicleStatus: { position: { latitude: "0", longitude: "0" } } }, null);
   assert.equal(unknown.gear, null);
@@ -24,7 +32,7 @@ test("readCar maps the API fields", () => {
 });
 
 test("parked means in P; neither a stray speed nor the (lagging) engine status counts", () => {
-  const outcome = (basic, running) => decide({ ...readCar(status(basic, running), { vstdModeState: "0" }), position: away }, null, cfg);
+  const outcome = (basic, running) => decide({ ...readCar(status(basic, running), { vstdModeState: "0", parkingComfortState: "1" }), position: away }, null, cfg);
   assert.equal(outcome({ engineStatus: "engine-running", speed: "0" }, { gearAutoStatus: "0" }).action, "enable");
   assert.equal(outcome({ speed: "0" }, { gearAutoStatus: 0 }).action, "enable");
   // Seen on a car charging at home: in P, reporting 7 km/h.
@@ -55,6 +63,103 @@ test("parked away from fences, sentry off -> enable", () => {
   const r = decide(car(), null, cfg);
   assert.equal(r.action, "enable");
   assert.deepEqual(r.parking, { position: away, attempts: 1, seenOn: false });
+});
+
+test("Parking Comfort is read from its verified enum, with unknown values kept unknown", () => {
+  for (const [value, expected] of [["1", false], [1, false], ["2", true], [2, true], ["0", null], [null, null], [undefined, null], ["", null]]) {
+    assert.equal(readCar({}, { parkingComfortState: value }).parkingComfort, expected);
+  }
+});
+
+test("Parking Comfort and unknown readings pause the allowance until confirmed off resets it", () => {
+  let parking = { position: away, attempts: 3, seenOn: false };
+  for (const parkingComfort of [true, null, undefined]) {
+    const r = decide(car({ parkingComfort, usage: "1" }), parking, cfg);
+    assert.equal(r.action, "none");
+    assert.equal(r.parking.attempts, 3);
+    assert.match(r.reason, /Parking Comfort/);
+    parking = r.parking;
+  }
+  const ready = decide(car({ parkingComfort: false, usage: "1" }), parking, cfg);
+  assert.equal(ready.action, "enable");
+  assert.equal(ready.parking.attempts, 1);
+});
+
+test("an exhausted allowance resets once per confirmed comfort session", () => {
+  let parking = { position: away, attempts: 6, seenOn: false };
+  assert.equal(decide(car(), parking, cfg).action, "none"); // legacy state, no observed on
+  parking = decide(car({ parkingComfort: true }), parking, cfg).parking;
+  assert.equal(parking.attempts, 6);
+  assert.equal(parking.comfortWasOn, true);
+  parking = decide(car({ parkingComfort: null }), parking, cfg).parking;
+  assert.equal(parking.comfortWasOn, true);
+  let result = decide(car(), parking, cfg);
+  assert.equal(result.action, "enable");
+  assert.equal(result.parking.attempts, 1);
+  assert.equal(result.parking.comfortWasOn, undefined);
+  result = decide(car(), result.parking, cfg);
+  assert.equal(result.parking.attempts, 2);
+  parking = decide(car({ parkingComfort: true }), result.parking, cfg).parking;
+  assert.equal(decide(car(), parking, cfg).parking.attempts, 1);
+});
+
+test("unknown without an observed on never resets attempts", () => {
+  const parking = { position: away, attempts: 3, seenOn: false };
+  const paused = decide(car({ parkingComfort: null }), parking, cfg);
+  assert.equal(decide(car(), paused.parking, cfg).parking.attempts, 4);
+});
+
+test("comfort changes are remembered even while gear is unknown", () => {
+  const parking = { position: away, attempts: 6, seenOn: false };
+  const on = decide(car({ gear: null, parkingComfort: true }), parking, cfg);
+  assert.equal(on.action, "none");
+  const off = decide(car({ gear: null, parkingComfort: false }), on.parking, cfg);
+  assert.equal(off.action, "none");
+  assert.equal(off.parking.attempts, 0);
+  assert.equal(decide(car(), off.parking, cfg).parking.attempts, 1);
+  assert.deepEqual(parking, { position: away, attempts: 6, seenOn: false });
+});
+
+test("a comfort cycle resets attempts while preserving the owner's manual-off decision", () => {
+  const parking = { position: away, attempts: 6, seenOn: true };
+  const on = decide(car({ parkingComfort: true }), parking, cfg);
+  const off = decide(car(), on.parking, cfg);
+  assert.equal(off.parking.attempts, 0);
+  assert.equal(off.parking.seenOn, true);
+  assert.equal(off.action, "none");
+  assert.match(off.reason, /respecting/);
+});
+
+test("door and lock readings require all explicit values for confirmation", () => {
+  const s = status({}, {});
+  assert.equal(readCar(s, {}).locked, true);
+  assert.equal(readCar(s, {}).doorsClosed, true);
+  s.additionalVehicleStatus.drivingSafetyStatus.doorLockStatusPassenger = null;
+  assert.equal(readCar(s, {}).locked, null);
+  s.additionalVehicleStatus.drivingSafetyStatus.doorLockStatusPassenger = "0";
+  assert.equal(readCar(s, {}).locked, false);
+  s.additionalVehicleStatus.drivingSafetyStatus.engineHoodOpenStatus = null;
+  assert.equal(readCar(s, {}).doorsClosed, null);
+  s.additionalVehicleStatus.drivingSafetyStatus.engineHoodOpenStatus = "1";
+  assert.equal(readCar(s, {}).doorsClosed, false);
+  assert.equal(readCar({}, {}).locked, null);
+  assert.equal(readCar({}, {}).doorsClosed, null);
+});
+
+test("an unlocked car is eligible for locking only with opt-in and all preconditions", () => {
+  const unlocked = car({ locked: false });
+  assert.equal(decide(unlocked, null, cfg).action, "none");
+  const optIn = { ...cfg, lockBeforeSentry: true };
+  const r = decide(unlocked, null, optIn);
+  assert.equal(r.action, "lock");
+  assert.equal(r.parking.attempts, 0);
+  for (const override of [
+    { doorsClosed: false }, { doorsClosed: null }, { locked: null }, { battery: null },
+    { battery: 15 }, { parkingComfort: true }, { parkingComfort: null }, { usage: "13" },
+    { gear: "3" }, { position: HOME }, { sentry: true }, { sentry: null },
+  ]) assert.equal(decide({ ...unlocked, ...override }, null, optIn).action, "none", JSON.stringify(override));
+  assert.equal(decide(unlocked, { position: away, attempts: 6, seenOn: false }, optIn).action, "none");
+  assert.equal(decide(unlocked, { position: away, attempts: 0, seenOn: true }, optIn).action, "none");
 });
 
 test("inside geofence -> leave alone, no attempt used", () => {

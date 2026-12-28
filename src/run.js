@@ -47,12 +47,11 @@ export async function run(env) {
   const client = new ZeekrClient(secrets, await env.STATE.get("session", { type: "json" }));
   const done = new Set();
   try {
-    await ensureSession(client, env, false);
+    if (!(await ensureSession(client, env))) return;
     await checkCars(client, env, config, done);
   } catch (err) {
     if (!(err instanceof SessionLost)) throw err;
-    log(`${err.message}, logging in again`);
-    await ensureSession(client, env, true);
+    if (!(await ensureSession(client, env, err.message))) return;
     await checkCars(client, env, config, done);
   } finally {
     await announceUpdate();
@@ -81,16 +80,20 @@ function newer(a, b) {
   return i !== undefined && x[i] > y[i];
 }
 
-async function ensureSession(client, env, force) {
+async function ensureSession(client, env, lostReason) {
   const ss = client.session;
-  const login = force || !ss?.bearerToken || ss.email !== client.s.email;
+  const login = Boolean(lostReason) || !ss?.bearerToken || ss.email !== client.s.email;
   if (login) {
+    const reason = lostReason ? `${lostReason}, ` : "";
     // A minute's slack, so the 5-minute tick right at the interval is not held back to the next one.
     const last = Number(await env.STATE.get("lastLogin")) || 0;
     const wait = last + LOGIN_MIN_INTERVAL_MS - 60_000 - Date.now();
-    if (wait > 0) throw new Error(`login needed but held back for another ${Math.ceil(wait / 60000)} min`);
+    if (wait > 0) {
+      log(`${reason}login deferred for ${Math.ceil(wait / 60000)} min (cooldown)`);
+      return false;
+    }
     await env.STATE.put("lastLogin", String(Date.now()));
-    log(`logging in · ${ABOUT.name} ${ABOUT.version} · ${ABOUT.repo} · based on Fryyyyy/zeekr_ev_api (MIT)`);
+    log(`${reason}logging in · ${ABOUT.name} ${ABOUT.version} · ${ABOUT.repo} · based on Fryyyyy/zeekr_ev_api (MIT)`);
     await client.login();
   }
   // The car list is kept with the session, and asked for again while it is empty. The session is
@@ -107,6 +110,7 @@ async function ensureSession(client, env, force) {
     if (login || s.vins.length) await env.STATE.put("session", JSON.stringify(s));
     log(`${login ? `logged in (${s.country} account, region ${s.region}), ` : ""}${s.vins.length} car(s)`);
   }
+  return true;
 }
 
 async function checkCars(client, env, config, done) {
@@ -115,17 +119,38 @@ async function checkCars(client, env, config, done) {
     const tag = "car …" + vin.slice(-6);
     try {
       const status = await client.status(vin);
+      if (config.debug) await logResponseOnce("status", status, tag, vin, env);
       const remote = await client.remoteState(vin).catch((err) => {
         if (err instanceof SessionLost) throw err;
         log(`${tag} remote state: ${err.message}`);
         return null;
       });
-      const car = readCar(status, remote);
+      if (config.debug && remote !== null) await logResponseOnce("remoteState", remote, tag, vin, env);
+      let car = readCar(status, remote);
       const key = `parking:${vin}`;
       const before = await env.STATE.get(key, { type: "json" });
-      const { parking, action, reason } = decide(car, before, config);
+      let decision = decide(car, before, config);
 
-      log(`${tag} ${describe(car, config.fences)} -> ${action}: ${reason}`);
+      if (before?.comfortWasOn === true && decision.parking && !decision.parking.comfortWasOn && car.parkingComfort === false) {
+        log(`${tag} Parking Comfort/Camp Mode ended, sentry attempt counter reset`);
+      }
+      log(`${tag} ${describe(car, config.fences)} -> ${decision.action}: ${decision.reason}`);
+      if (decision.action === "lock") {
+        if (config.dryRun) log(`${tag} DRY_RUN, lock and sentry commands not sent`);
+        else {
+          try {
+            await client.lockDoors(vin);
+            log(`${tag} lock command sent, waiting for confirmation`);
+            ({ car, decision } = await confirmLock(client, vin, before, config));
+            log(`${tag} ${describe(car, config.fences)} -> ${decision.action}: ${decision.reason}`);
+          } catch (err) {
+            if (err instanceof SessionLost) throw err;
+            log(`${tag} locking failed: ${err.message}`);
+            decision = { ...decision, action: "none" };
+          }
+        }
+      }
+      const { parking, action } = decision;
       if (action === "enable") {
         if (config.dryRun) log(`${tag} DRY_RUN, command not sent`);
         else {
@@ -133,6 +158,14 @@ async function checkCars(client, env, config, done) {
           try {
             await client.startSentry(vin);
             log(`${tag} sentry start sent`);
+            // A verification failure still counts this command and does not resend it.
+            try {
+              await new Promise((resolve) => setTimeout(resolve, 3000));
+              const confirmed = await client.remoteState(vin);
+              log(`${tag} sentry verification: ${String(confirmed.vstdModeState) === "1" ? "on" : "activation not confirmed"}`);
+            } catch (err) {
+              log(`${tag} sentry verification failed: ${err.message}; will check next tick`);
+            }
           } catch (err) {
             if (err instanceof SessionLost) throw err;
             log(`${tag} sentry start failed: ${err.message}`);
@@ -151,6 +184,39 @@ async function checkCars(client, env, config, done) {
   }
 }
 
+// Recheck every eligibility rule using fresh readings after the lock command.
+async function confirmLock(client, vin, before, config) {
+  let car;
+  let decision;
+  for (let poll = 0; poll < 4; poll++) {
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    const status = await client.status(vin);
+    const remote = await client.remoteState(vin);
+    car = readCar(status, remote);
+    decision = decide(car, before, config);
+    if (decision.action !== "lock") return { car, decision };
+  }
+  return { car, decision: { ...decision, action: "none", reason: "locking not confirmed; sentry deferred" } };
+}
+
+// Opt-in diagnostic (DEBUG): capture each car's full responses once for this release.
+// Numbered chunks keep large responses readable and reconstructable in Workers Logs.
+async function logResponseOnce(kind, response, tag, vin, env) {
+  const key = `diagnostic:full-${kind}:${ABOUT.version}:${vin}`;
+  try {
+    if (await env.STATE.get(key)) return;
+    const json = JSON.stringify(response);
+    const size = 6000;
+    const total = Math.max(1, Math.ceil(json.length / size));
+    for (let part = 0; part < total; part++) {
+      log(`${tag} ${kind}[${part + 1}/${total}] ${json.slice(part * size, (part + 1) * size)}`);
+    }
+    await env.STATE.put(key, "logged");
+  } catch (err) {
+    log(`${tag} ${kind} diagnostic failed: ${err.message}`);
+  }
+}
+
 function describe(car, fences) {
   const parts = [
     `gear=${car.gear ?? "?"}`,
@@ -158,6 +224,8 @@ function describe(car, fences) {
     `usage=${car.usage ?? "?"}`,
     `battery=${car.battery ?? "?"}%`,
     `sentry=${car.sentry === null ? "?" : car.sentry ? "on" : "off"}`,
+    `parkingComfort=${car.parkingComfort === null ? "?" : car.parkingComfort ? "on" : "off"}`,
+    `locked=${car.locked === null ? "?" : car.locked ? "yes" : "no"}`,
   ];
   if (!car.position) parts.push("position=?");
   else if (!fences.length) parts.push("no geofences set");
@@ -183,5 +251,7 @@ function readConfig(env) {
   return {
     fences: parseGeofences(env.GEOFENCES),
     dryRun: /^(true|1|yes)$/i.test(String(env.DRY_RUN ?? "").trim()),
+    debug: /^(true|1|yes)$/i.test(String(env.DEBUG ?? "").trim()),
+    lockBeforeSentry: /^(true|1|yes)$/i.test(String(env.LOCK_BEFORE_SENTRY ?? "").trim()),
   };
 }
