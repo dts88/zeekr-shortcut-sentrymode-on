@@ -3,7 +3,7 @@
 // match package.json (a test checks it); bump both for every change that ships.
 export const ABOUT = {
   name: "zeekr-sentry",
-  version: "0.4.12",
+  version: "0.5.0",
   author: "dts88",
   repo: "https://github.com/dts88/zeekr-shortcut-sentrymode-on",
   license: "MIT",

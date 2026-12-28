@@ -22,7 +22,6 @@ changing `src/` (`npm run build`); `npm test` fails while it is stale.
 | `ZEEKR_PASSWORD` | its password |
 | `GEOFENCES` | up to 10 places, separated by `;` or new lines, each `name, latitude, longitude, radius in metres` (radius optional, default 600). Full-width input from a Chinese or Japanese keyboard (`，；．－`, digits, `、。`) is read as ASCII. Required; `none` for no places |
 | `DRY_RUN` | optional, `true` = log the decision, never send the command |
-| `DEBUG` | optional, off by default; `true`, `1` or `yes` (case-insensitive) logs full status and remote-state responses once per car per version. Can include coordinates and full VIN; disable after troubleshooting. When off, no diagnostic KV reads or writes occur |
 | `HMAC_ACCESS_KEY`, `HMAC_SECRET_KEY`, `PASSWORD_PUBLIC_KEY`, `PROD_SECRET`, `VIN_KEY`, `VIN_IV` | optional, override the app constants in `src/app-constants.js` (EM). A European account needs all six from the European app |
 
 After the first deploy of an imported fork, the user adds the three settings of `.dev.vars.example` in the Worker's
@@ -48,6 +47,15 @@ the European path follows zeekr_ev_api and openzeekr, whose author verified it o
 in `GATEWAY_HEADERS`, not the keys or the account (December 2026,
 [zeekr_ev_api#48](https://github.com/Fryyyyy/zeekr_ev_api/issues/48)). The region list still answers then. If it
 comes back, look at zeekr_ev_api first.
+
+## What holds the command back
+
+The usage mode, Parking Comfort and the doors hold the sentry command back only when they say the car is in use, not
+when they are missing: they were read on cars in Singapore only, and a model that does not report one must still get
+its sentry. The lock state is not used: it lags behind the car by minutes (locked while driving, 0.3.3).
+
+The log names places and distances. It never carries the full VIN (the last 6 digits tell two cars apart),
+coordinates or a whole API response.
 
 ## Commands
 

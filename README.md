@@ -47,34 +47,11 @@ Every 5 minutes the program checks your car:
 |---|---|
 | being driven | does nothing |
 | parked within one of your places (for example at home) | does nothing |
-| Parking Comfort/Camp Mode is on, or its state is unknown | waits without using a sentry-start attempt |
-| a door, trunk or hood is open, or its state is unknown | waits without locking or starting sentry |
-| otherwise eligible, but unlocked | waits for locking; optionally locks first when `LOCK_BEFORE_SENTRY=true` |
+| parked elsewhere, but still in use: switched on, in Parking Comfort or Camp Mode, or with a door or the tailgate open | waits, without using up its tries |
 | parked elsewhere, battery at least 20%, sentry mode off | **turns sentry mode on**, trying up to 6 times per parking (once every 5 minutes) |
 | parked, and sentry mode was on during this parking but has been turned off (by you or by the car) | leaves it off |
 
-Parked means in P. The program waits while Parking Comfort/Camp Mode is on, or while the car reports
-usage mode 4 or 13, without using up its tries. On the tested car, remote-state `parkingComfortState`
-is 2 while Parking Comfort/Camp Mode is on and 1 while off. Missing or unrecognized values also
-pause attempts. These readings do not establish whether the cabin is occupied. It never turns sentry mode off.
-
-After an observed Parking Comfort/Camp Mode session changes from confirmed on to confirmed off,
-the sentry attempt count resets to zero. Unknown readings in between preserve the last confirmed on,
-and repeated off readings do not reset it again. Sentry that was already seen on and then turned off
-during this parking is still respected.
-
-**Optional locking before sentry**
-
-`LOCK_BEFORE_SENTRY` defaults to off. To opt in, add a text variable named `LOCK_BEFORE_SENTRY`
-with value `true` in the Worker's settings. The Worker sends a lock command only when the car is
-otherwise eligible for sentry, its battery is known, all doors, trunk and hood are confirmed closed,
-and Parking Comfort/Camp Mode is confirmed off. These conditions do not detect an empty cabin.
-
-After locking, it reads the car and remote state again and rechecks every rule. All four door locks
-and central locking must be confirmed locked before sentry-start is sent. A rejected or unconfirmed lock
-uses no sentry attempt. It polls up to four times, three seconds apart; if locking is still unconfirmed,
-it waits for the next scheduled run. After a sentry command, it reads back the sentry state and logs whether
-activation was confirmed. `DRY_RUN=true` sends neither lock nor sentry commands.
+Parked means in P. After Parking Comfort or Camp Mode the program has all 6 tries again. It never turns sentry mode off.
 
 ---
 
@@ -234,12 +211,12 @@ viewed again, not even by you; you can still replace it (see
 
    ![The Observability tab: the program's lines start with the version](docs/images/logs.jpg)
 
-A new schedule can take up to 15 minutes to start. The first run looks like this (`[v0.4.5]` is the program's version):
+A new schedule can take up to 15 minutes to start. The first run looks like this (`[v0.5.0]` is the program's version):
 
 ```
-[v0.4.5] logging in · zeekr-sentry 0.4.5 · https://github.com/dts88/zeekr-shortcut-sentrymode-on · based on Fryyyyy/zeekr_ev_api (MIT)
-[v0.4.5] logged in (SG account, region SEA), 1 car(s)
-[v0.4.5] car …123456 gear=P speed=0km/h usage=1 battery=80% sentry=off 120 m from "Home" -> none: inside geofence "Home"
+[v0.5.0] logging in · zeekr-sentry 0.5.0 · https://github.com/dts88/zeekr-shortcut-sentrymode-on · based on Fryyyyy/zeekr_ev_api (MIT)
+[v0.5.0] logged in (SG account, region SEA), 1 car(s)
+[v0.5.0] car …123456 gear=P speed=0km/h usage=1 battery=80% sentry=off 120 m from "Home" -> none: inside geofence "Home"
 ```
 
 The last line is the result of each check:
@@ -261,8 +238,8 @@ Park somewhere outside your places and put the car in P. Within 10 minutes, open
 on. The log shows:
 
 ```
-[v0.4.5] car …123456 gear=P speed=0km/h usage=1 battery=80% sentry=off 2400 m from "Home" -> enable: attempt 1/6
-[v0.4.5] car …123456 sentry start sent
+[v0.5.0] car …123456 gear=P speed=0km/h usage=1 battery=80% sentry=off 2400 m from "Home" -> enable: attempt 1/6
+[v0.5.0] car …123456 sentry start sent, sentry is on
 ```
 
 ---
@@ -272,14 +249,6 @@ on. The log shows:
 ### Read the log
 
 Cloudflare dashboard → **Compute** → **Workers & Pages** → `zeekr-shortcut-sentrymode-on` → **Observability**.
-
-Normal logs include the car's summarized state, each decision and its reason, attempt resets,
-lock/sentry command results and verification, and errors. Full API responses are off by default.
-For troubleshooting, add a text variable named `DEBUG` with value `true` in the Worker's settings
-and deploy. This logs the full vehicle status and remote state once per car per version, in numbered
-chunks. These responses can include precise coordinates and the full VIN; check them before sharing.
-Remove `DEBUG` or set it to `false` and deploy when finished. Turning it on again in the same version
-does not repeat responses that were already captured.
 
 ### Change your places or password
 
@@ -393,33 +362,29 @@ Look at the reason after `-> none:` in the log:
 | `inside geofence "…"` | the car is within one of your places |
 | `battery 15% below 20%` | battery is below 20%, so sentry mode stays off to protect it |
 | `sentry turned off during this parking, respecting it` | sentry mode was on during this parking and was turned off, so it stays off |
-| `gave up after 6 attempts` | 6 tries did not turn it on; the count starts again at the next parking or after a confirmed Parking Comfort/Camp Mode on-to-off transition |
+| `gave up after 6 attempts` | 6 tries during this parking (one every 5 minutes) did not turn it on; the count starts again at the next parking, or after Parking Comfort or Camp Mode |
 | `not parked (gear 3)` | the car is not in P (3 is the number the car reports for its gear) |
 | `gear unknown` | Zeekr did not report the car's gear; the parking is kept as it was |
-| `Parking Comfort/Camp Mode is on` | waits for the mode to be switched off, without using a try |
-| `Parking Comfort state unknown` | waits for a recognized Parking Comfort reading, without using a try |
-| `waiting for car to be locked (automatic locking is off)` | lock the car yourself, or opt in with `LOCK_BEFORE_SENTRY=true` |
-| `lock state unknown` | waits for a known lock reading |
-| `a door, trunk or hood is open` | waits until they are all closed |
-| `door state unknown` | waits for all door, trunk and hood readings |
-| `locking not confirmed; sentry deferred` | the API accepted the lock command, but the car has not confirmed locking yet; no sentry try was used |
-| `car in use (usage 13)` | the car reports an active power state; attempts wait until that changes |
+| `car in use (usage 13)` | the car is parked but still switched on (someone is in it); it tries once the car is switched off |
+| `Parking Comfort or Camp Mode is on` | it tries once the mode is off |
+| `a door or the tailgate is open` | it tries once they are all closed |
 
 ### Other log messages
 
 | Message | Meaning |
 |---|---|
-| `signed out: the account logged in elsewhere …, logging in again` | the second account was used somewhere else (the Zeekr app, or another copy of this program), so the program signs in again. If this happens often, check that nothing else uses the second account |
+| `signed out: the account logged in elsewhere …, logging in …` | the second account was used somewhere else (the Zeekr app, or another copy of this program), so the program signs in again. If this happens often, check that nothing else uses the second account |
 | `version … is available …` | a newer version is out: see [Upgrade to a new version](#upgrade-to-a-new-version) |
 | `user check failed {"code":1001}` | Zeekr's sign-in server turned the program away. Versions before 0.4.5 get this since December 2026, with the right password too: see [Upgrade to a new version](#upgrade-to-a-new-version) |
-| `token expired, logging in again` | the sign-in expired and the program signs in again. Occasional ones are normal |
+| `token expired, logging in …` | the sign-in expired and the program signs in again. Occasional ones are normal |
 | `missing: …` | a setting is missing; add it as in [Step 4](#step-4-add-your-three-settings) |
 | `geofence 2 should look like …` | the 2nd place is not written correctly |
+| `sentry start sent, not on yet …` | Zeekr accepted the command, but the car did not report sentry mode on a few seconds later. The next check, 5 minutes later, shows `sentry=on` or tries again |
 | `sentry start failed: …` | Zeekr refused the command or did not answer in time; it counts as one of the 6 tries |
 | `0 car(s)` | the second account has no car: share the car with it and accept the share; the program asks again every 5 minutes |
 | `no Zeekr account with this email …` | the email is wrong. `… a European account needs the keys of the European Zeekr app`: see [European accounts](#european-accounts) |
 | `Zeekr does not accept the app keys …` | the keys you added (see [European accounts](#european-accounts)) are wrong or out of date |
-| `login needed but held back …` | the program signed in less than 30 minutes ago and waits before signing in again, so the account is not locked. If it keeps appearing, check the password |
+| `login held back …` | the program signed in less than 30 minutes ago and waits before signing in again, so the account is not locked. If it keeps appearing, check the password |
 
 ### European accounts
 
@@ -452,9 +417,8 @@ Share both with the second account; the program checks each one.
   there shows the changes first.
 - **Your fork on GitHub** is public, like this page, and contains only the program, none of your settings.
 - **Cloudflare's access to GitHub** covers only the repositories you chose in Step 2: your fork.
-- **The normal log** shows how far the car is from your places (by name), its battery level and so on, without
-  logging account settings or precise coordinates. Optional `DEBUG=true` also logs full API responses,
-  which can include precise coordinates, the full VIN and other vehicle details. Check logs before sharing them.
+- **The log** shows how far the car is from your places (by name), its battery level and so on, but never the email,
+  the password or the coordinates. Keep that in mind before sharing screenshots of it.
 - Give the second Zeekr account a password you don't use anywhere else.
 
 ---
